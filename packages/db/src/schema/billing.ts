@@ -145,6 +145,10 @@ export const walletTransactions = pgTable(
   (t) => [
     index('wallet_transactions_wallet_created_idx').on(t.walletId, t.createdAt),
     index('wallet_transactions_ref_idx').on(t.refType, t.refId),
+    /** Idempotent credits/debits: one ledger row per (wallet, meta.idempotencyKey). */
+    uniqueIndex('wallet_transactions_idempotency_uq')
+      .on(t.walletId, sql`(${t.meta} ->> 'idempotencyKey')`)
+      .where(sql`(${t.meta} ->> 'idempotencyKey') IS NOT NULL`),
   ],
 );
 

@@ -15,6 +15,13 @@
       "when": 1796297512117,
       "tag": "0001_user_profile",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796305089095,
+      "tag": "0002_wallet_tx_idempotency",
+      "breakpoints": true
     }
   ]
 }
