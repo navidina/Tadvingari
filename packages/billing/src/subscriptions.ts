@@ -196,12 +196,15 @@ export async function listSubscriptions(db: DbOrTx, owner: WalletOwner): Promise
   return db.select().from(subscriptions).where(ownerWhere(owner)).orderBy(desc(subscriptions.createdAt));
 }
 
-/** End subscriptions whose period is over (canceled if cancellation was requested, else expired). */
-export async function expireSubscriptions(db: DbOrTx, now: Date = new Date()): Promise<number> {
+/**
+ * End subscriptions whose period is over (canceled if cancellation was requested, else expired)
+ * and refresh the owners' plan cache. With `owner`, only that owner's subscriptions.
+ */
+export async function expireSubscriptions(db: DbOrTx, now: Date = new Date(), owner?: WalletOwner): Promise<number> {
   const due = await db
     .select()
     .from(subscriptions)
-    .where(and(eq(subscriptions.status, 'active'), lte(subscriptions.currentPeriodEnd, now)));
+    .where(and(owner ? ownerWhere(owner) : undefined, eq(subscriptions.status, 'active'), lte(subscriptions.currentPeriodEnd, now)));
   for (const s of due) {
     await db
       .update(subscriptions)
@@ -243,6 +246,10 @@ export async function ensureMonthlyGrants(db: DbOrTx, input: { owner: WalletOwne
     const r = await grantSubscriptionCycle(db, s.id, now);
     if (r) out.push(r);
   }
+  // A paid period that ended since the last maintenance sweep still has status 'active' and left
+  // the plan cache at its paid plan; end it now, or the stale cache reads as an admin-set
+  // ("manual") plan below and hands out a fresh unpaid monthly grant.
+  if (active.length === 0) await expireSubscriptions(db, now, owner);
   const effective =
     owner.type === 'user'
       ? await getEffectivePlan(db, { userId: owner.userId }, now)

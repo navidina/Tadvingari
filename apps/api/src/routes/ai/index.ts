@@ -2,9 +2,9 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { correctTranscriptSpelling } from '@tadvingari/ai';
 import { estimateOp } from '@tadvingari/billing';
-import { AI_JOB_TYPES, AppError, OP_COSTS, aiEstimateBodySchema, tokenOpSchema, type AiJobType } from '@tadvingari/shared';
+import { AI_JOB_TYPES, AppError, OP_COSTS, aiEstimateBodySchema, languageSchema, tokenOpSchema, type AiJobType } from '@tadvingari/shared';
 import { validate } from '../../lib/validate';
-import { aiRequestSchemas, estimatePrepared, isAiOp, prepareOp, runOp } from '../../services/editor/ai';
+import { aiRequestSchemas, estimatePrepared, isAiOp, listVoices, prepareOp, runOp } from '../../services/editor/ai';
 import { ownerContext } from '../../services/editor/common';
 import { availableTokens, contextWallet, jobToDto } from '../../services/editor/jobs';
 
@@ -12,6 +12,8 @@ import { availableTokens, contextWallet, jobToDto } from '../../services/editor/
  * Route area `ai` — AI operations paid with tokens.
  *
  *   GET  /v1/ai/ops                 op catalogue (price per unit, Persian labels, confirmation flag)
+ *   GET  /v1/ai/voices?language=fa  TTS voices of the configured provider for the voice picker
+ *                                   → { voices: [{ id, nameFa, language, gender, default }] }
  *   GET  /v1/ai/estimate?op=&seconds=&count=   generic estimate + wallet availability
  *   POST /v1/ai/estimate            same, JSON body (shared aiEstimateBodySchema)
  *   POST /v1/ai/spellfix            free, rate-limited LLM proofreading of caption words edited in the
@@ -44,6 +46,11 @@ const aiRoutes: FastifyPluginAsync = async (app) => {
   app.get('/ops', async () => ({
     ops: AI_JOB_TYPES.map((op) => ({ op, ...OP_COSTS[op] })),
   }));
+
+  app.get('/voices', async (req) => {
+    const { query } = validate(req, { query: z.object({ language: languageSchema.optional() }) });
+    return { voices: listVoices(app, query.language) };
+  });
 
   async function genericEstimate(req: Parameters<typeof ownerContext>[0], input: { op: z.infer<typeof tokenOpSchema>; seconds?: number; count?: number }) {
     const ctx = await ownerContext(req, 'projects.view');

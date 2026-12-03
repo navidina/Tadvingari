@@ -49,6 +49,38 @@ export function mapRangeToTimeline(clips: readonly MediaClip[], range: CutRange)
   return out;
 }
 
+/** Timeline ranges (e.g. doc.cuts) → the media-time ranges of the asset they remove, merged. */
+export function mapTimelineRangesToMedia(clips: readonly MediaClip[], ranges: readonly CutRange[]): CutRange[] {
+  const out: CutRange[] = [];
+  for (const r of ranges) {
+    for (const c of clips) {
+      const from = Math.max(r.start, c.start);
+      const to = Math.min(r.end, c.start + c.duration);
+      if (to - from <= EPS) continue;
+      out.push({ start: r3(c.mediaStart + (from - c.start) * c.speed), end: r3(c.mediaStart + (to - c.start) * c.speed) });
+    }
+  }
+  return mergeRanges(out);
+}
+
+/**
+ * Where a dubbed line can play, in media time: from the segment start (or, when that moment was
+ * cut away, from the end of the cut) until the next segment or the next cut, whichever comes
+ * first, so a line fitted to its slot is never chopped by a silence cut.
+ */
+export function dubSlot(segStart: number, nextStart: number, mediaCuts: readonly CutRange[]): { start: number; slot: number } {
+  let start = segStart;
+  for (const c of mediaCuts) if (start >= c.start - EPS && start < c.end - EPS) start = c.end;
+  let end = nextStart;
+  for (const c of mediaCuts) {
+    if (c.start > start + EPS) {
+      end = Math.min(end, c.start);
+      break;
+    }
+  }
+  return { start: r3(start), slot: r3(Math.max(0.3, end - start)) };
+}
+
 /**
  * Re-time media-time caption segments onto the timeline of the asset's clips. Words outside every
  * clip are dropped (empty segments too). Without clips the segments are returned unchanged.

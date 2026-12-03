@@ -25,6 +25,8 @@ import { chromium } from '@playwright/test';
 const here = dirname(fileURLToPath(import.meta.url));
 const publicDir = resolve(here, '../public');
 const args = new Set(process.argv.slice(2));
+/** Committed sample videos stay under ~3 MB each. */
+const MAX_MP4_BYTES = 3 * 1024 * 1024;
 const force = args.has('--force');
 const only = [...args].find((a) => a.startsWith('--only='))?.slice('--only='.length) ?? null;
 
@@ -111,8 +113,14 @@ async function renderHero(): Promise<void> {
   const tmp = join(tmpdir(), `tadv-hero-${process.pid}.mp4`);
   const t0 = Date.now();
   await render(heroDoc(), tmp);
-  // Re-encode small for the web: 540x960, no audio, fast start for progressive playback.
-  await ffmpeg(['-i', tmp, '-an', '-vf', 'scale=540:-2', '-c:v', 'libx264', '-preset', 'slow', '-crf', '28', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out]);
+  // Re-encode small for the web: 540x960, no audio, fast start for progressive playback. The
+  // file is committed (see .gitignore), so raise the CRF until it fits MAX_MP4_BYTES.
+  for (const crf of [28, 31, 34, 37]) {
+    await ffmpeg(['-i', tmp, '-an', '-vf', 'scale=540:-2', '-c:v', 'libx264', '-preset', 'slow', '-crf', String(crf), '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out]);
+    if ((await stat(out)).size <= MAX_MP4_BYTES) break;
+    console.log(`hero: ${((await stat(out)).size / 1048576).toFixed(1)} MB at CRF ${crf}, re-encoding smaller`);
+  }
+  if ((await stat(out)).size > MAX_MP4_BYTES) throw new Error(`hero.mp4 is larger than ${MAX_MP4_BYTES} bytes even at CRF 37`);
   await ffmpeg(['-ss', '1.8', '-i', tmp, '-frames:v', '1', '-vf', 'scale=540:-2', '-q:v', '4', join(publicDir, 'samples', 'hero.jpg')]);
   await rm(tmp, { force: true });
   console.log(`hero: ${((await stat(out)).size / 1024).toFixed(0)} KB in ${Date.now() - t0} ms`);

@@ -61,11 +61,11 @@ export async function deliverRenderWebhook(runtime: WorkerRuntime, jobId: string
     { now: runtime.now() },
   );
   if (!hook) return false;
-  const dev = runtime.env.NODE_ENV !== 'production';
   const res = await deliverWebhook({
     ...hook,
-    allowHttp: dev,
-    allowPrivate: dev,
+    allowHttp: runtime.env.NODE_ENV !== 'production',
+    // SSRF: private/loopback callback hosts only with ALLOW_PRIVATE_FETCH (automated tests).
+    allowPrivate: runtime.env.ALLOW_PRIVATE_FETCH,
     ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     ...(opts.attempts ? { attempts: opts.attempts } : {}),
     ...(opts.backoffMs ? { backoffMs: opts.backoffMs } : {}),
@@ -94,6 +94,9 @@ export async function afterJob(runtime: WorkerRuntime, job: FinishedJob): Promis
         viaApi: Boolean(payload.apiKeyId),
         teamId: payload.teamId,
       };
+      // `video_exported` is the north-star event; `export_completed` closes the export funnel
+      // (export_started → export_completed | export_failed) used by the phase-gate queries.
+      await trackEvent(runtime.db, runtime.log, payload.userId, 'video_exported', props, ts);
       await trackEvent(runtime.db, runtime.log, payload.userId, 'export_completed', props, ts);
       if (payload.apiKeyId) await trackEvent(runtime.db, runtime.log, payload.userId, 'api_render', { ...props, apiKeyId: payload.apiKeyId }, ts);
     } else if (status === 'failed') {

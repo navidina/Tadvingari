@@ -26,7 +26,6 @@ const webDir = path.resolve(here, '..');
 const repoRoot = path.resolve(webDir, '../..');
 const apiDir = path.join(repoRoot, 'apps/api');
 const workerDir = path.join(repoRoot, 'apps/worker');
-const dbDir = path.join(repoRoot, 'packages/db');
 const shotsDir = path.join(repoRoot, 'docs/screenshots');
 const tsx = path.join(repoRoot, 'node_modules/.bin/tsx');
 const nextBin = path.join(webDir, 'node_modules/.bin/next');
@@ -179,12 +178,10 @@ test.afterAll(async () => {
   stack = null;
   await stopAll(s);
   await runInApi(
-    `const { default: pg } = await import('pg');
-     const u = new URL(${JSON.stringify(s.baseDbUrl)}); u.pathname = '/postgres';
-     const c = new pg.Client({ connectionString: u.toString() }); await c.connect();
-     await c.query('DROP DATABASE IF EXISTS "${s.dbName}" WITH (FORCE)'); await c.end();`,
+    `const { dropDatabase } = await import('@tadvingari/db/testing');
+     await dropDatabase(${JSON.stringify(s.baseDbUrl)}, ${JSON.stringify(s.dbName)});
+     process.exit(0);`,
     process.env,
-    dbDir,
   ).catch((err: unknown) => console.warn('could not drop the e2e database', err));
   await rm(s.tmp, { recursive: true, force: true });
 });
@@ -253,6 +250,17 @@ test('upload → captions → edit → style → preview → export 720p → val
   await style.click();
   await expect(style).toHaveAttribute('aria-pressed', 'true');
 
+  // The style's own params (captions.params): text colour and words per shot, then they reach
+  // the composed preview (and the export below). Templates normalise colours to rgba().
+  const capParams = page.getByTestId('caption-params');
+  await expect(capParams).toBeVisible();
+  await capParams.locator('#cap-textColor').fill('#ff0055');
+  await capParams.locator('#cap-maxWords').fill('2');
+  await expect(page.getByTestId('caption-params-reset')).toBeVisible();
+  await expect
+    .poll(async () => ((await page.getByTestId('preview-player').locator('iframe').contentFrame().locator('html').evaluate((h) => h.outerHTML).catch(() => '')) ?? '').includes('rgba(255, 0, 85, 1)'), { timeout: 20_000 })
+    .toBe(true);
+
   // Live preview renders the edited captions and plays.
   const frame = page.getByTestId('preview-player').locator('iframe').contentFrame();
   await expect(frame.locator('#captions')).toContainText(EDITED_WORD, { timeout: 30_000 });
@@ -315,6 +323,17 @@ test('upload → captions → edit → style → preview → export 720p → val
   await page.getByTestId('nav-ai').click();
   await page.getByTestId('ai-tool-tts').getByRole('button').first().click();
   await page.getByTestId('tts-text').fill('سلام دوستان، به تدوین‌گر خوش آمدید.');
+  await expect(page.getByTestId('tts-cost')).toContainText(/توکن|رایگان/, { timeout: 20_000 });
+  // Voice picker fed by GET /v1/ai/voices: the provider default is preselected; pick another.
+  const voice = page.getByTestId('tts-voice');
+  await expect(voice).toBeEnabled({ timeout: 20_000 });
+  await expect(voice.locator('option')).not.toHaveCount(0);
+  await expect(voice.locator('option:checked')).toContainText('پیش‌فرض');
+  const second = await voice.locator('option').nth(1).getAttribute('value');
+  if (second) {
+    await voice.selectOption(second);
+    await expect(voice).toHaveValue(second);
+  }
   await expect(page.getByTestId('tts-cost')).toContainText(/توکن|رایگان/, { timeout: 20_000 });
   await shot(page, 'desktop-ai');
 

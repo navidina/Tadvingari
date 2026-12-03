@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Logo } from '@/components/ui/misc';
 import { IconCaptions, IconCheck, IconWallet } from '@/components/ui/icons';
+import { HeroVideo } from '@/components/marketing/hero-video';
 
 /** Route group (auth): /login — form card + brand panel (desktop). */
 export default function AuthLayout({ children }: { children: ReactNode }) {
@@ -33,7 +34,7 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
             </ul>
           </div>
           <div className="relative hidden w-52 shrink-0 overflow-hidden rounded-[1.75rem] border-[6px] border-white/10 shadow-2xl xl:block">
-            <video src="/samples/hero.mp4" poster="/samples/hero.jpg" autoPlay muted loop playsInline className="block aspect-[9/16] w-full object-cover" aria-label="نمونهٔ ویدیوی ساخته‌شده با تدوین‌گر" />
+            <HeroVideo label="نمونهٔ ویدیوی ساخته‌شده با تدوین‌گر" />
           </div>
         </div>
       </aside>

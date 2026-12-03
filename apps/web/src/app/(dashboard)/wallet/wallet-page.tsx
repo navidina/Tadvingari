@@ -13,6 +13,7 @@ import { TableWrap, tdClass, thClass } from '@/components/ui/misc';
 import { Alert, Badge, Button, Card, CardHeader, EmptyState, PageHeader, Skeleton, Tabs } from '@/components/ui/primitives';
 import { cn } from '@/lib/cn';
 import type { WalletTransactionView } from '@/lib/api/billing';
+import { StackTable } from '@/components/ui/stack-table';
 
 type TxFilter = 'all' | 'in' | 'out';
 const IN_TYPES: WalletTxType[] = ['purchase', 'grant', 'subscription_grant', 'refund', 'referral_bonus', 'marketplace_sale', 'adjust', 'release'];
@@ -151,7 +152,7 @@ export function WalletPage() {
             <Skeleton className="mt-4 h-48 w-full" />
           ) : rows.length ? (
             <TableWrap className="mt-4">
-              <table className="w-full">
+              <StackTable>
                 <thead>
                   <tr>
                     <th className={thClass}>نوع</th>
@@ -176,7 +177,7 @@ export function WalletPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </StackTable>
             </TableWrap>
           ) : (
             <EmptyState className="mt-4" icon={<IconReceipt size={24} />} title="تراکنشی ثبت نشده است" />

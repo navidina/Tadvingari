@@ -1,12 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
-import { and, desc, eq, inArray, isNull, ne, schema, sql, type DbOrTx } from '@tadvingari/db';
-import { makeThumbnail, probe, type MediaProbe } from '@tadvingari/renderer';
+import { and, desc, eq, inArray, isNull, lt, ne, or, schema, sql, type DbOrTx } from '@tadvingari/db';
+import { makeThumbnail, probe, probeMeasured, type MediaProbe } from '@tadvingari/renderer';
 import {
   AppError,
   formatBytes,
@@ -19,7 +19,7 @@ import {
   type PlanEntitlements,
   type UploadInstructions,
 } from '@tadvingari/shared';
-import { assetOriginalKey, assetThumbnailKey, isLocalDiskStorage, ownerKey, type ObjectStorage } from '@tadvingari/storage';
+import { assetOriginalKey, assetThumbnailKey, assetUploadKey, isLocalDiskStorage, ownerKey, type ObjectStorage } from '@tadvingari/storage';
 import type { OwnerContext } from '../../lib/context';
 import { track } from '../../lib/analytics';
 import { assertResourceAccess, assertUuid, beforeCursor, contextPlan, decodeCursor, encodeCursor, fa, ownerWhere, page } from './common';
@@ -28,6 +28,21 @@ import { readHead, sniffBuffer, sniffMatchesKind, type SniffResult } from './sni
 export type AssetRow = typeof schema.assets.$inferSelect;
 
 const NOT_FOUND_FA = 'فایل موردنظر پیدا نشد.';
+
+/**
+ * Signed upload URLs live at most this long (the clock only has to be valid when the upload
+ * starts). They also stop working as soon as /complete claims the asset.
+ */
+export const UPLOAD_URL_MAX_TTL_SEC = 900;
+
+/** A 'processing' claim older than this (API crash mid-probe) may be taken over by a new /complete. */
+export const STALE_PROCESSING_SEC = 15 * 60;
+
+/** Key the client uploads to: a per-asset staging key (meta.uploadKey), or the final key for old rows. */
+export function uploadKeyOf(asset: Pick<AssetRow, 'storageKey' | 'meta'>): string {
+  const k = (asset.meta as Record<string, unknown> | null)?.uploadKey;
+  return typeof k === 'string' && k ? k : asset.storageKey;
+}
 
 /** Asset kinds that go through ffprobe (SVG images and fonts are not probed). */
 function needsProbe(kind: AssetKind, mime: string): boolean {
@@ -108,7 +123,7 @@ export async function loadReadyAsset(app: FastifyInstance, userId: string, id: s
 // Storage quota
 // ---------------------------------------------------------------------------------------------
 
-export async function storageUsage(db: DbOrTx, ctx: OwnerContext): Promise<number> {
+export async function storageUsage(db: DbOrTx, ctx: Pick<OwnerContext, 'userId' | 'teamId'>): Promise<number> {
   const [row] = await db
     .select({ used: sql<number>`coalesce(sum(${schema.assets.sizeBytes}), 0)::float8` })
     .from(schema.assets)
@@ -154,7 +169,11 @@ export async function initUpload(app: FastifyInstance, ctx: OwnerContext, body: 
   }
   const id = randomUUID();
   const filename = cleanFilename(body.filename);
-  const key = assetOriginalKey(ownerKey({ userId: ctx.userId, teamId: ctx.teamId }), id, filename);
+  const owner = ownerKey({ userId: ctx.userId, teamId: ctx.teamId });
+  const key = assetOriginalKey(owner, id, filename);
+  // Uploads land on a staging key; /complete copies them to `key` before validating, so a signed
+  // URL that is still valid can never replace bytes that were already sniffed, probed and priced.
+  const uploadKey = assetUploadKey(owner, id, randomBytes(12).toString('hex'));
   const now = app.now();
   const [asset] = await app.db
     .insert(schema.assets)
@@ -170,6 +189,7 @@ export async function initUpload(app: FastifyInstance, ctx: OwnerContext, body: 
       filename,
       mime,
       sizeBytes: body.sizeBytes,
+      meta: { uploadKey },
       createdAt: now,
     })
     .returning();
@@ -178,10 +198,11 @@ export async function initUpload(app: FastifyInstance, ctx: OwnerContext, body: 
 }
 
 async function uploadInstructions(app: FastifyInstance, asset: AssetRow, maxBytes: number): Promise<UploadInstructions> {
-  const ttl = Math.max(600, app.env.SIGNED_URL_TTL_SEC);
+  const ttl = Math.min(UPLOAD_URL_MAX_TTL_SEC, Math.max(600, app.env.SIGNED_URL_TTL_SEC));
   const storage = app.storage;
   if (storage.driver === 's3' || isLocalDiskStorage(storage)) {
-    const signed = await storage.getSignedUploadUrl(asset.storageKey, { contentType: asset.mime, expiresInSec: ttl, maxBytes });
+    // S3 signs the declared size (exact Content-Length): a presigned PUT has no upper bound otherwise.
+    const signed = await storage.getSignedUploadUrl(uploadKeyOf(asset), { contentType: asset.mime, expiresInSec: ttl, maxBytes, contentLength: maxBytes });
     if (/^https?:\/\//i.test(signed.url)) {
       return {
         method: signed.method,
@@ -219,7 +240,7 @@ export async function storeDirectUpload(app: FastifyInstance, asset: AssetRow, f
   const max = Math.min(Math.max(asset.sizeBytes, 1), entitlements.maxUploadBytes);
   const limiter = byteLimiter(max);
   file.on('error', (err) => limiter.destroy(err));
-  const res = await app.storage.putObject(asset.storageKey, file.pipe(limiter), { contentType: asset.mime, filename: asset.filename });
+  const res = await app.storage.putObject(uploadKeyOf(asset), file.pipe(limiter), { contentType: asset.mime, filename: asset.filename });
   return res.sizeBytes;
 }
 
@@ -227,12 +248,14 @@ export async function storeDirectUpload(app: FastifyInstance, asset: AssetRow, f
 // Complete: sniff, probe, enforce limits, thumbnail
 // ---------------------------------------------------------------------------------------------
 
-async function failAsset(app: FastifyInstance, asset: AssetRow, error: AppError): Promise<never> {
+async function failAsset(app: FastifyInstance, asset: AssetRow, error: AppError, extraKeys: string[] = []): Promise<never> {
   await app.db
     .update(schema.assets)
     .set({ status: 'failed', meta: { ...(asset.meta ?? {}), error: { code: error.code, messageFa: error.messageFa } } })
     .where(eq(schema.assets.id, asset.id));
-  await app.storage.deleteObject(asset.storageKey).catch((err: unknown) => app.log.warn({ err, key: asset.storageKey }, 'delete of rejected upload failed'));
+  for (const key of [asset.storageKey, ...extraKeys]) {
+    await app.storage.deleteObject(key).catch((err: unknown) => app.log.warn({ err, key }, 'delete of rejected upload failed'));
+  }
   throw error;
 }
 
@@ -266,25 +289,81 @@ function canonicalMime(kind: AssetKind, sniff: SniffResult): string {
  */
 export async function completeUpload(app: FastifyInstance, asset: AssetRow, ctx: { userId: string; teamId: string | null }): Promise<AssetRow> {
   if (asset.status === 'ready') return asset;
-  if (asset.status !== 'pending') {
+  const staleBefore = new Date(app.now().getTime() - STALE_PROCESSING_SEC * 1000);
+  const staleClaim = asset.status === 'processing' && asset.updatedAt.getTime() < staleBefore.getTime();
+  if (asset.status !== 'pending' && !staleClaim) {
     throw new AppError('CONFLICT', { messageFa: asset.status === 'processing' ? 'این فایل در حال پردازش است.' : 'این آپلود ناموفق بوده است؛ فایل را دوباره آپلود کنید.', details: { status: asset.status } });
   }
+  // Claim: pending, or a 'processing' claim left behind by a crashed/restarted API process.
   const claimed = await app.db
     .update(schema.assets)
     .set({ status: 'processing' })
-    .where(and(eq(schema.assets.id, asset.id), eq(schema.assets.status, 'pending')))
+    .where(
+      and(
+        eq(schema.assets.id, asset.id),
+        or(eq(schema.assets.status, 'pending'), and(eq(schema.assets.status, 'processing'), lt(schema.assets.updatedAt, staleBefore))),
+      ),
+    )
     .returning();
   if (claimed.length === 0) throw new AppError('CONFLICT', { messageFa: 'این فایل در حال پردازش است.' });
   const current = claimed[0]!;
+  try {
+    return await validateClaimedUpload(app, current, ctx);
+  } catch (err) {
+    // Unexpected errors (storage/DB hiccup) must not leave the asset 'processing' forever; validation
+    // failures already moved it to 'failed' (this conditional update then matches nothing).
+    await app.db
+      .update(schema.assets)
+      .set({ status: 'pending' })
+      .where(and(eq(schema.assets.id, current.id), eq(schema.assets.status, 'processing')))
+      .catch((e: unknown) => app.log.error({ err: e, assetId: current.id }, 'resetting a failed upload claim failed'));
+    throw err;
+  }
+}
 
-  const stat = await app.storage.stat(current.storageKey);
-  if (!stat) {
-    await app.db.update(schema.assets).set({ status: 'pending' }).where(eq(schema.assets.id, current.id));
-    throw new AppError('CONFLICT', { messageFa: 'فایل هنوز آپلود نشده است؛ ابتدا آپلود را کامل کنید.', details: { assetId: current.id } });
+async function validateClaimedUpload(app: FastifyInstance, claimed: AssetRow, ctx: { userId: string; teamId: string | null }): Promise<AssetRow> {
+  let current = claimed;
+  const uploadKey = uploadKeyOf(current);
+  const uploaded = await app.storage.stat(uploadKey);
+  if (!uploaded) {
+    const final = uploadKey !== current.storageKey ? await app.storage.stat(current.storageKey) : null;
+    if (!final) {
+      await app.db.update(schema.assets).set({ status: 'pending' }).where(eq(schema.assets.id, current.id));
+      throw new AppError('CONFLICT', { messageFa: 'فایل هنوز آپلود نشده است؛ ابتدا آپلود را کامل کنید.', details: { assetId: current.id } });
+    }
   }
   const { plan, entitlements } = await contextPlan(app, ctx);
+  if (uploaded) {
+    if (uploaded.sizeBytes > entitlements.maxUploadBytes) return failAsset(app, current, tooLarge(entitlements.maxUploadBytes), [uploadKey]);
+    // The storage quota was checked against the declared size at init (S3 also signs it); bytes
+    // beyond it would bypass the quota.
+    if (uploaded.sizeBytes > current.sizeBytes) return failAsset(app, current, tooLarge(current.sizeBytes), [uploadKey]);
+    if (uploadKey !== current.storageKey) {
+      // Freeze the bytes: everything below validates and later reads use the copy; a write through
+      // the still-valid staging URL only changes the (deleted) staging object.
+      await app.storage.copyObject(uploadKey, current.storageKey, { contentType: current.mime, filename: current.filename });
+      await app.storage.deleteObject(uploadKey).catch((err: unknown) => app.log.warn({ err, key: uploadKey }, 'deleting upload staging object failed'));
+      const meta = { ...((current.meta ?? {}) as Record<string, unknown>) };
+      delete meta.uploadKey;
+      const [moved] = await app.db.update(schema.assets).set({ meta }).where(eq(schema.assets.id, current.id)).returning();
+      current = moved ?? current;
+    }
+  }
+  const stat = await app.storage.stat(current.storageKey);
+  if (!stat) throw new AppError('CONFLICT', { messageFa: 'فایل هنوز آپلود نشده است؛ ابتدا آپلود را کامل کنید.', details: { assetId: current.id } });
   if (stat.sizeBytes > entitlements.maxUploadBytes) return failAsset(app, current, tooLarge(entitlements.maxUploadBytes));
   if (stat.sizeBytes === 0) return failAsset(app, current, new AppError('MEDIA_UNREADABLE', { messageFa: 'فایل آپلودشده خالی است.' }));
+  const used = await storageUsage(app.db, ctx);
+  if (used - current.sizeBytes + stat.sizeBytes > entitlements.storageBytes) {
+    return failAsset(
+      app,
+      current,
+      new AppError('QUOTA_EXCEEDED', {
+        messageFa: `فضای ذخیره‌سازی شما پر است (${formatBytes(used)} از ${formatBytes(entitlements.storageBytes)}). چند فایل قدیمی را حذف کنید یا پلن خود را ارتقا دهید.`,
+        details: { usedBytes: used, limitBytes: entitlements.storageBytes, requestedBytes: stat.sizeBytes },
+      }),
+    );
+  }
 
   const head = await readHead(await app.storage.getObjectStream(current.storageKey));
   const sniff = sniffBuffer(head);
@@ -296,16 +375,27 @@ export async function completeUpload(app: FastifyInstance, asset: AssetRow, ctx:
   let thumbnailKey: string | null = null;
   if (needsProbe(current.kind, sniff.mime)) {
     const media = await mediaInput(app.storage, current.storageKey, current.filename);
+    const timed = current.kind === 'video' || current.kind === 'audio';
     try {
       try {
-        probed = await probe(media.input);
+        // Timed media: the length comes from the packets, not the container header (missing in
+        // MediaRecorder WebM, forgeable to "1 s" for an hour) — plan limits and every AI token price
+        // are computed from it.
+        probed = timed ? await probeMeasured(media.input) : await probe(media.input);
       } catch (err) {
         app.log.info({ err, assetId: current.id }, 'ffprobe rejected upload');
         return await failAsset(app, current, new AppError('MEDIA_UNREADABLE'));
       }
-      const timed = current.kind === 'video' || current.kind === 'audio';
+      if (timed && !(probed.durationSec > 0)) {
+        return await failAsset(app, current, new AppError('MEDIA_UNREADABLE', { messageFa: 'مدت این فایل قابل تشخیص نیست؛ فایل را دوباره ذخیره (export) و آپلود کنید.' }));
+      }
       if (current.kind === 'video' && !probed.hasVideo) {
         return await failAsset(app, current, new AppError('UNSUPPORTED_MEDIA', { messageFa: 'این فایل تصویر ویدیویی ندارد؛ آن را به‌عنوان صدا آپلود کنید.' }));
+      }
+      // A still image ffprobe cannot size (truncated/corrupt data behind a valid signature) would be
+      // stored as "ready" with no dimensions and fail later in AI jobs and renders.
+      if ((current.kind === 'image' || current.kind === 'logo') && !((probed.width ?? 0) > 0 && (probed.height ?? 0) > 0)) {
+        return await failAsset(app, current, new AppError('MEDIA_UNREADABLE'));
       }
       if (current.kind === 'audio' && !probed.hasAudio) {
         return await failAsset(app, current, new AppError('UNSUPPORTED_MEDIA', { messageFa: 'این فایل صدا ندارد.' }));

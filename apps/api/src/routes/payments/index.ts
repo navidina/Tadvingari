@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { escapeHtml, findPaymentByAuthority, finalizePayment, getPayment, listPayments, MOCK_PAY_PATH, type FinalizeResult } from '@tadvingari/billing';
+import { escapeHtml, findPaymentByAuthority, finalizePayment, getPayment, listPayments, MOCK_PAY_PATH, testPaymentsAllowed, type FinalizeResult } from '@tadvingari/billing';
 import { AppError, formatRial, idParamSchema, isAppError, isUuid } from '@tadvingari/shared';
 import { validate } from '../../lib/validate';
 import { canAccessOwned, paymentToDto, resolveBillingContext, sellerFromEnv, vatPercent } from '../wallet/context';
@@ -128,7 +128,8 @@ const paymentsRoutes: FastifyPluginAsync = async (app) => {
 
   /** Mock gateway pay page (only when PAYMENT_GATEWAY=mock). `?result=ok|fail` skips the page. */
   app.get(MOCK_PAY_PATH.replace('/v1/payments', ''), async (req, reply) => {
-    if (app.payments.name !== 'mock') throw new AppError('NOT_FOUND');
+    // Defence in depth: the mock page "pays" for free, so it never exists in production (staging opt-in).
+    if (app.payments.name !== 'mock' || !testPaymentsAllowed(app.env)) throw new AppError('NOT_FOUND');
     const { query } = validate(req, { query: mockPayQuerySchema });
     const payment = await findPaymentByAuthority(app.db, 'mock', query.authority);
     if (!payment) throw new AppError('NOT_FOUND', { messageFa: 'پرداختی با این شناسه پیدا نشد.' });

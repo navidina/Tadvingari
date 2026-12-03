@@ -285,7 +285,8 @@ SELECT
   (SELECT count(*) FROM waitlist_entries) AS waitlist_entries,
   (SELECT count(*) FROM waitlist_entries WHERE created_at >= now() - interval '7 days') AS waitlist_last_7d,
   (SELECT count(*) FROM users WHERE role = 'user' AND status <> 'deleted') AS registered_users,
-  (SELECT count(*) FROM waitlist_entries w WHERE EXISTS (SELECT 1 FROM users u WHERE u.phone = w.phone)) AS waitlist_converted;
+  (SELECT count(*) FROM waitlist_entries w WHERE EXISTS (SELECT 1 FROM users u WHERE u.phone = w.phone)) AS waitlist_converted,
+  (SELECT count(*) FROM waitlist_entries WHERE presale) AS waitlist_presale;
 ```
 
 ```sql
@@ -339,6 +340,6 @@ ORDER BY 1;
 شاخص‌های بالا به جدول‌های عملیاتی (`jobs`، `payments`، `subscriptions`، `users`، `waitlist_entries`) تکیه
 دارند تا با از دست رفتن رویدادها مخدوش نشوند. رویدادهای `analytics_events` (فهرست در
 `packages/shared/src/analytics.ts`) برای «فعالیت» و قیف لازم‌اند؛ کمینهٔ لازم:
-`login`، `project_opened`، `asset_uploaded`، `template_applied`، `export_started`، `export_completed`،
+`login`، `project_opened`، `asset_uploaded`، `template_applied`، `export_started`، `export_completed`، `video_exported`،
 `payment_succeeded`، `waitlist_joined`، `referral_signup`. هر رویداد `user_id` (یا `anonymous_id` پیش از
 ورود) و `ts` سمت سرور دارد؛ زمان سمت کاربر قابل اعتماد نیست.

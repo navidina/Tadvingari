@@ -36,6 +36,7 @@ export function WaitlistForm({ compact = false }: { compact?: boolean }) {
   const [phone, setPhone] = useState('');
   const [name, setName] = useState('');
   const [role, setRole] = useState<WaitlistRole | ''>('');
+  const [presale, setPresale] = useState(false);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +71,7 @@ export function WaitlistForm({ compact = false }: { compact?: boolean }) {
         source: utm?.utm_source ?? 'landing',
         ...(utm ? { utm } : {}),
         ...(ref ? { referralCode: ref } : {}),
+        ...(presale ? { presale: true } : {}),
       });
       setResult(r);
     } catch (err) {
@@ -154,6 +156,13 @@ export function WaitlistForm({ compact = false }: { compact?: boolean }) {
           </Select>
         </Field>
       </div>
+      <label className="flex items-start gap-2 text-sm leading-6" htmlFor="wl-presale">
+        <input id="wl-presale" type="checkbox" className="mt-1 size-4 accent-[var(--primary)]" checked={presale} onChange={(e) => setPresale(e.target.checked)} data-testid="waitlist-presale" />
+        <span>
+          آماده‌ام اشتراک حرفه‌ای را با تخفیف پیش‌خرید کنم
+          <span className="block text-xs text-fg-muted">تعهدی ایجاد نمی‌کند؛ پیش از شروع نسخهٔ آزمایشی برای پیش‌خرید با شما تماس می‌گیریم.</span>
+        </span>
+      </label>
       {error ? <Alert tone="danger">{error}</Alert> : null}
       <Button type="submit" variant="accent" size="lg" loading={busy} className="w-full">
         عضویت در لیست انتظار

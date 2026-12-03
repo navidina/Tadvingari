@@ -28,6 +28,8 @@ const joinSchema = z
     utm: utmSchema.optional(),
     referralCode: z.string().trim().max(32).optional(),
     note: z.string().trim().max(1000).optional(),
+    /** «آماده‌ام پیش‌خرید کنم» — phase-0 gate metric (10 ready to pre-buy). */
+    presale: z.boolean().optional(),
   })
   .refine((v) => Boolean(v.phone || v.email), { message: 'شمارهٔ موبایل یا ایمیل لازم است', path: ['phone'] });
 
@@ -51,6 +53,11 @@ const waitlistRoutes: FastifyPluginAsync = async (app) => {
     );
     const [existing] = await app.db.select().from(schema.waitlistEntries).where(or(...conds)).limit(1);
     if (existing) {
+      // A returning visitor can still raise their hand for the pre-sale.
+      if (body.presale && !existing.presale) {
+        await app.db.update(schema.waitlistEntries).set({ presale: true }).where(eq(schema.waitlistEntries.id, existing.id));
+        await trackSafe(app.db, null, 'waitlist_joined', { role: existing.role, source: existing.source, presale: true, returning: true }, { onError: (err) => req.log.warn({ err }, 'track failed') });
+      }
       const position = await positionOf(existing.createdAt);
       return reply.status(200).send({ joined: true, alreadyJoined: true, position, positionFa: toPersianDigits(position), messageFa: 'شما قبلاً در لیست انتظار ثبت شده‌اید.' });
     }
@@ -65,6 +72,7 @@ const waitlistRoutes: FastifyPluginAsync = async (app) => {
         utm: body.utm && Object.keys(body.utm).length ? (body.utm as Record<string, string>) : null,
         referralCode: body.referralCode ? normalizeReferralCode(body.referralCode) || null : null,
         note: body.note ?? null,
+        presale: body.presale ?? false,
         createdAt: app.now(),
       })
       .onConflictDoNothing()
@@ -73,7 +81,7 @@ const waitlistRoutes: FastifyPluginAsync = async (app) => {
       // Lost a race with an identical sign-up.
       return reply.status(200).send({ joined: true, alreadyJoined: true, position: null, positionFa: null, messageFa: 'شما قبلاً در لیست انتظار ثبت شده‌اید.' });
     }
-    await trackSafe(app.db, null, 'waitlist_joined', { role: body.role ?? null, source: row.source }, { onError: (err) => req.log.warn({ err }, 'track failed') });
+    await trackSafe(app.db, null, 'waitlist_joined', { role: body.role ?? null, source: row.source, presale: row.presale }, { onError: (err) => req.log.warn({ err }, 'track failed') });
     const position = await positionOf(row.createdAt);
     return reply.status(201).send({
       joined: true,

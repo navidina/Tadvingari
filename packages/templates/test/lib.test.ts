@@ -10,6 +10,7 @@ import {
   formatPrice,
   frameOf,
   groupCaptionWords,
+  groupDirection,
   isLtrWord,
   ParamReader,
   param,
@@ -73,6 +74,20 @@ describe('text', () => {
   it('wraps LTR runs and escapes words', () => {
     const html = wordsToHtml(['سلام', 'Hello', 'World', '<ب>'], { wordClass: 'w', ltrClass: 'l' });
     expect(html).toBe('<span class="w">سلام</span> <span class="l" dir="ltr"><span class="w">Hello</span> <span class="w">World</span></span> <span class="w">&lt;ب&gt;</span>');
+  });
+
+  it('keeps Latin numbers that follow an English word in its LTR run', () => {
+    const html = wordsToHtml(['قیمت', 'iPhone', '15', 'Pro', 'فقط', '20', 'تا'], { wordClass: 'w', ltrClass: 'l' });
+    expect(html).toBe(
+      '<span class="w">قیمت</span> <span class="l" dir="ltr"><span class="w">iPhone</span> <span class="w">15</span> <span class="w">Pro</span></span> <span class="w">فقط</span> <span class="w">20</span> <span class="w">تا</span>',
+    );
+  });
+
+  it('keeps the percent sign of Persian-digit percentages where running text puts it', () => {
+    const html = wordsToHtml(['تا', '۲۰٪', 'تخفیف', '۱۴۰۳/۱۲/۲۵', '20%', '۰۹۱۲-۳۴۵'], { wordClass: 'w', ltrClass: 'l' });
+    expect(html).toBe(
+      '<span class="w">تا</span> <span class="w">\u061c۲۰٪</span> <span class="w">تخفیف</span> <span class="w">۱۴۰۳/۱۲/۲۵</span> <span class="w">20%</span> <span class="w">۰۹۱۲-۳۴۵</span>',
+    );
   });
 
   it('parses and formats prices in Persian digits', () => {
@@ -148,6 +163,17 @@ describe('caption grouping', () => {
     const long: CaptionSegment = { id: 'x', start: 0, end: 1, words: [{ text: 'خوش‌آمدگویی‌های‌طولانی‌ترین', start: 0, end: 1 }] };
     const [g] = groupCaptionWords([long], { maxWords: 3, maxLines: 2, charsPerLine: 10, duration: 2 });
     expect(g!.fit).toBeLessThan(1);
+  });
+
+  it('a group with any Persian word is RTL even when it starts with an English word', () => {
+    const mk = (id: string, ws: string[]): CaptionSegment => ({ id, start: 0, end: ws.length, words: ws.map((w, i) => ({ text: w, start: i, end: i + 0.9 })) });
+    const dirOf = (ws: string[]) => groupCaptionWords([mk('d', ws)], { maxWords: 10, maxLines: 2, charsPerLine: 60, duration: 10 }).map((g) => g.dir);
+    expect(dirOf(['Instagram', 'رو', 'باز', 'کنید'])).toEqual(['rtl']);
+    expect(dirOf(['iPhone', '15', 'Pro', 'خریدم'])).toEqual(['rtl']);
+    expect(dirOf(['سلام', 'Instagram'])).toEqual(['rtl']);
+    expect(dirOf(['Hello', 'world'])).toEqual(['ltr']);
+    expect(groupDirection('۱۴۰۵')).toBe('rtl');
+    expect(groupDirection('2025 Hello')).toBe('ltr');
   });
 
   it('sample segments fit the duration', () => {

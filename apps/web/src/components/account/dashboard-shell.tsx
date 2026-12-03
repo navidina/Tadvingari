@@ -41,7 +41,7 @@ import {
 } from '../ui/icons';
 import { Logo } from '../ui/misc';
 import { FeedbackProvider } from '../ui/overlay';
-import { Spinner } from '../ui/primitives';
+import { Button, Spinner } from '../ui/primitives';
 import { useResource } from './use-resource';
 import { useApis, useWorkspace, WorkspaceProvider } from './workspace';
 
@@ -391,7 +391,7 @@ function ShellFrame({ children }: { children: ReactNode }) {
 }
 
 export function DashboardShell({ children }: { children: ReactNode }) {
-  const { status } = useAuth();
+  const { status, user, errorFa, reload } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
 
@@ -402,7 +402,19 @@ export function DashboardShell({ children }: { children: ReactNode }) {
     router.replace(`/login?next=${encodeURIComponent(next)}`);
   }, [status, pathname, router]);
 
-  if (status !== 'authenticated') {
+  // A transient failure of /v1/users/me (offline, 5xx, 429) keeps the session: offer a retry.
+  if (status === 'error' && !user) {
+    return (
+      <div className="grid min-h-dvh place-items-center p-6 text-center" role="alert" data-testid="dashboard-auth-error">
+        <div className="flex max-w-sm flex-col items-center gap-3 text-fg-muted">
+          <span className="text-sm leading-6">{errorFa}</span>
+          <Button onClick={() => void reload()}>تلاش دوباره</Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (status !== 'authenticated' && !(status === 'error' && user)) {
     return (
       <div className="grid min-h-dvh place-items-center" aria-busy="true">
         <div className="flex flex-col items-center gap-3 text-fg-muted">

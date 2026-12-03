@@ -2,11 +2,12 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { getPricingHistory, getTokenPricing, isValidIranIban, normalizeIban, PRICING_KEYS, readPricingConfig, recomputePackagePrices, setPricingConfig } from '@tadvingari/billing';
 import { and, asc, desc, eq, gte, ilike, isNull, lt, or, schema, sql } from '@tadvingari/db';
-import { AppError, iranMobileSchema, JOB_STATUSES, JOB_TYPES, opCostOverridesSchema, PLAN_IDS, type OkResponse, type PlanEntitlements } from '@tadvingari/shared';
+import { AppError, iranMobileSchema, JOB_STATUSES, JOB_TYPES, languageSchema, opCostOverridesSchema, PLAN_IDS, type OkResponse, type PlanEntitlements } from '@tadvingari/shared';
 import { validate } from '../../lib/validate';
 import { anonymizeAccount, processAccountDeletions } from '../../services/account-deletion';
 import { adjustTokens, jobsOverview, searchUsers, userDetail } from '../../services/admin';
 import { auditFromRequest, writeAudit } from '../../services/audit';
+import { correctionSummary, listCorrectionSamples } from '../../services/caption-corrections';
 import { computeKpis } from '../../services/kpi';
 import {
   AFFILIATE_CODE_RE,
@@ -445,7 +446,7 @@ const adminRoutes: FastifyPluginAsync = async (app) => {
 
   // --- Waitlist ------------------------------------------------------------------------------------
 
-  const waitlistQuery = z.object({ source: z.string().max(100).optional(), role: z.string().max(40).optional(), since: z.coerce.date().optional(), ...pageQuery, limit: z.coerce.number().int().min(1).max(10_000).default(100) });
+  const waitlistQuery = z.object({ source: z.string().max(100).optional(), role: z.string().max(40).optional(), presale: z.enum(['true', 'false']).optional(), since: z.coerce.date().optional(), ...pageQuery, limit: z.coerce.number().int().min(1).max(10_000).default(100) });
 
   async function waitlistRows(query: z.infer<typeof waitlistQuery>) {
     const w = schema.waitlistEntries;
@@ -456,6 +457,7 @@ const adminRoutes: FastifyPluginAsync = async (app) => {
         and(
           query.source ? or(eq(w.source, query.source), sql`${w.utm}->>'utm_source' = ${query.source}`) : undefined,
           query.role ? eq(w.role, query.role) : undefined,
+          query.presale ? eq(w.presale, query.presale === 'true') : undefined,
           query.since ? gte(w.createdAt, query.since) : undefined,
           query.before ? lt(w.createdAt, query.before) : undefined,
         ),
@@ -466,17 +468,19 @@ const adminRoutes: FastifyPluginAsync = async (app) => {
 
   app.get('/waitlist', async (req) => {
     const { query } = validate(req, { query: waitlistQuery });
-    const [total] = await app.db.select({ n: sql<number>`count(*)::int` }).from(schema.waitlistEntries);
-    return { total: total?.n ?? 0, items: (await waitlistRows(query)).map((r) => ({ ...r, createdAt: r.createdAt.toISOString() })) };
+    const [total] = await app.db
+      .select({ n: sql<number>`count(*)::int`, presale: sql<number>`count(*) FILTER (WHERE ${schema.waitlistEntries.presale})::int` })
+      .from(schema.waitlistEntries);
+    return { total: total?.n ?? 0, presale: total?.presale ?? 0, items: (await waitlistRows(query)).map((r) => ({ ...r, createdAt: r.createdAt.toISOString() })) };
   });
 
   app.get('/waitlist.csv', async (req, reply) => {
     const { query } = validate(req, { query: waitlistQuery });
     const rows = await waitlistRows(query);
-    const header = ['id', 'createdAt', 'phone', 'email', 'name', 'role', 'source', 'utm_source', 'utm_medium', 'utm_campaign', 'referralCode', 'note'];
+    const header = ['id', 'createdAt', 'phone', 'email', 'name', 'role', 'source', 'utm_source', 'utm_medium', 'utm_campaign', 'referralCode', 'note', 'presale'];
     const lines = [header.join(',')].concat(
       rows.map((r) =>
-        [r.id, r.createdAt.toISOString(), r.phone, r.email, r.name, r.role, r.source, r.utm?.utm_source, r.utm?.utm_medium, r.utm?.utm_campaign, r.referralCode, r.note].map(csvCell).join(','),
+        [r.id, r.createdAt.toISOString(), r.phone, r.email, r.name, r.role, r.source, r.utm?.utm_source, r.utm?.utm_medium, r.utm?.utm_campaign, r.referralCode, r.note, r.presale ? 'yes' : 'no'].map(csvCell).join(','),
       ),
     );
     await writeAudit(app.db, auditFromRequest(req, { action: 'admin.waitlist_exported', targetType: 'waitlist', meta: { rows: rows.length } }));
@@ -484,6 +488,34 @@ const adminRoutes: FastifyPluginAsync = async (app) => {
       .header('content-type', 'text/csv; charset=utf-8')
       .header('content-disposition', 'attachment; filename="waitlist.csv"')
       .send(`﻿${lines.join('\n')}\n`);
+  });
+
+  // --- Speech-to-text training data (consented caption corrections) -------------------------------
+
+  const sttQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100), cursor: z.string().max(200).optional(), language: languageSchema.optional() });
+
+  app.get('/stt-corrections/summary', async () => correctionSummary(app.db));
+
+  app.get('/stt-corrections', async (req) => {
+    const { query } = validate(req, { query: sttQuery });
+    return listCorrectionSamples(app.db, { limit: query.limit, cursor: query.cursor ?? null, language: query.language ?? null });
+  });
+
+  /** JSON Lines, one segment per line (audio key + media-time window + original/corrected text). */
+  app.get('/stt-corrections.jsonl', async (req, reply) => {
+    const { query } = validate(req, { query: sttQuery.extend({ limit: z.coerce.number().int().min(1).max(5000).default(1000) }) });
+    const page = await listCorrectionSamples(app.db, { limit: query.limit, cursor: query.cursor ?? null, language: query.language ?? null });
+    const lines = page.items.flatMap((t) =>
+      t.corrections.map((c) =>
+        JSON.stringify({ transcriptId: t.transcriptId, storageKey: t.storageKey, language: t.language, provider: t.provider, start: c.start, end: c.end, original: c.original, corrected: c.corrected }),
+      ),
+    );
+    await writeAudit(app.db, auditFromRequest(req, { action: 'admin.stt_corrections_exported', targetType: 'transcripts', meta: { transcripts: page.items.length, segments: lines.length } }));
+    if (page.nextCursor) reply.header('x-next-cursor', page.nextCursor);
+    return reply
+      .header('content-type', 'application/x-ndjson; charset=utf-8')
+      .header('content-disposition', 'attachment; filename="stt-corrections.jsonl"')
+      .send(lines.length ? `${lines.join('\n')}\n` : '');
   });
 
   // --- Affiliates ----------------------------------------------------------------------------------

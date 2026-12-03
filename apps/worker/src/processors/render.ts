@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { canExport, getConfigNumber, PRICING_KEYS, recordRenderUsage, DEFAULT_HD_EXPORT_TOKENS_PER_MINUTE, watermarkRequired } from '@tadvingari/billing';
+import { canExport, getConfigNumber, PRICING_KEYS, recordRenderUsage, settleRenderQuota, DEFAULT_HD_EXPORT_TOKENS_PER_MINUTE, watermarkRequired } from '@tadvingari/billing';
 import { probe, RenderError } from '@tadvingari/renderer';
 import { AppError, aspectSize, startedMinutes } from '@tadvingari/shared';
 import { renderOutputKey } from '@tadvingari/storage';
@@ -65,7 +65,7 @@ export const processRender: JobProcessor<'render'> = async (ctx) => {
     throw new RenderError('RENDER_OUTPUT_INVALID', `unexpected output ${info.width}x${info.height} (${info.durationSec}s), expected ${expected.width}x${expected.height}`);
   }
 
-  await ctx.progress(92, 'در حال ذخیرهٔ خروجی');
+  await ctx.commit(92, 'در حال ذخیرهٔ خروجی');
   const asset = await storeAsset(runtime, {
     owner,
     kind: 'video',
@@ -87,7 +87,11 @@ export const processRender: JobProcessor<'render'> = async (ctx) => {
   });
 
   const now = runtime.now();
-  if (owner.userId) await recordRenderUsage(runtime.db, { userId: owner.userId, teamId: owner.teamId, seconds: info.durationSec, now });
+  // The quota hold taken at enqueue is trued up to the rendered length; renders enqueued without a
+  // hold (older rows) are recorded as before.
+  if (owner.userId && !(await settleRenderQuota(runtime.db, ctx.jobId, info.durationSec))) {
+    await recordRenderUsage(runtime.db, { userId: owner.userId, teamId: owner.teamId, seconds: info.durationSec, now });
+  }
 
   // HD exports paid with tokens: charge the started minutes actually rendered (≤ reservation).
   let tokensCharged = 0;

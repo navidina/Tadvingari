@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DelayedError, UnrecoverableError } from 'bullmq';
+import { settleRenderQuota } from '@tadvingari/billing';
 import { eq, schema } from '@tadvingari/db';
 import { createQueueWorker, type JobPayload, type TadvJob, type TadvWorker } from '@tadvingari/queue';
 import { AppError, jobInputSchemas, type ApiErrorBody, type JobType, type QueueName } from '@tadvingari/shared';
@@ -11,6 +12,7 @@ import {
   getJobStatus,
   markAwaitingConfirmation,
   markFailed,
+  markFinalizing,
   markRequeued,
   markRunning,
   markSucceeded,
@@ -22,6 +24,9 @@ import type { WorkerRuntimeWithBilling } from './runtime';
 import type { JobProcessor, ProcessorContext, ProcessorRegistry, ProcessorResult } from './types';
 
 export type RunOutcome = 'succeeded' | 'awaiting_confirmation' | 'skipped' | 'canceled';
+
+/** Back-off between settle attempts after a job succeeded (ms). */
+const SETTLE_RETRY_MS = [200, 1000, 3000];
 
 /** How often a running job checks whether the user canceled it (ms). */
 export const DEFAULT_CANCEL_POLL_MS = 2000;
@@ -55,6 +60,8 @@ export async function runJob(
   const deps: LifecycleDeps = { db: runtime.db, redis: runtime.redis, now: runtime.now };
 
   const releaseReservation = async (reason: string) => {
+    // Nothing was produced: the render-quota hold taken at enqueue goes back too (no-op without one).
+    if (type === 'render') await settleRenderQuota(runtime.db, jobId, null).catch((err: unknown) => log.error({ err }, 'failed to refund render quota'));
     if (!payload.reservationId) return;
     try {
       await runtime.billing.release(runtime.db, payload.reservationId, reason);
@@ -70,10 +77,35 @@ export async function runJob(
     }
   };
 
+  const settleReservation = async (tokens: number) => {
+    if (!payload.reservationId) return;
+    // Never fail (and thus retry) a finished job because of billing. Transient errors are retried
+    // here; whatever is left is reconciled from jobs.tokens_charged by the stale-reservation sweep
+    // (settled, not refunded — see expireStaleReservations).
+    for (let i = 0; ; i += 1) {
+      try {
+        await runtime.billing.settle(runtime.db, payload.reservationId, tokens);
+        return;
+      } catch (err) {
+        const conflict = err instanceof AppError && err.code === 'CONFLICT';
+        if (conflict || i >= SETTLE_RETRY_MS.length) {
+          log.error({ err, reservationId: payload.reservationId }, 'failed to settle reservation');
+          return;
+        }
+        await new Promise((r) => setTimeout(r, SETTLE_RETRY_MS[i]));
+      }
+    }
+  };
+
   if (!(await markRunning(deps, jobId, type, attempt))) {
     const status = await getJobStatus(runtime.db, jobId);
     log.warn({ status }, 'job not runnable; skipping');
     if (status === 'canceled') await releaseReservation('canceled');
+    if (status === 'succeeded') {
+      // Re-delivered after the process died between markSucceeded and settle: charge it now.
+      const [row] = await runtime.db.select({ tokensCharged: schema.jobs.tokensCharged }).from(schema.jobs).where(eq(schema.jobs.id, jobId)).limit(1);
+      await settleReservation(row?.tokensCharged ?? 0);
+    }
     return status === 'canceled' ? 'canceled' : 'skipped';
   }
 
@@ -82,6 +114,8 @@ export async function runJob(
   if (o.shutdownSignal?.aborted) onShutdown();
   o.shutdownSignal?.addEventListener('abort', onShutdown, { once: true });
   let workDir: string | undefined;
+  /** Set once the processor passed its commit point (see ProcessorContext.commit). */
+  let committed = false;
 
   // Cancel watcher: the API marks the row 'canceled'; abort the processor promptly.
   const pollMs = o.cancelPollMs ?? runtime.cancelPollMs ?? DEFAULT_CANCEL_POLL_MS;
@@ -116,13 +150,23 @@ export async function runJob(
       log,
       signal: controller.signal,
       async progress(percent, messageFa) {
-        if (controller.signal.aborted) throw controller.signal.reason ?? new JobCanceledError(jobId);
+        // Past the commit point the output is being stored: finish (shutdown waits for it).
+        if (controller.signal.aborted && !committed) throw controller.signal.reason ?? new JobCanceledError(jobId);
         const ok = await reportProgress(deps, jobId, type, percent, messageFa);
-        if (!ok) {
+        if (!ok && !committed) {
           controller.abort(new JobCanceledError(jobId));
           throw new JobCanceledError(jobId);
         }
         await job.updateProgress(Math.round(percent)).catch(() => undefined);
+      },
+      async commit(percent, messageFa) {
+        if (committed) return ctx.progress(percent, messageFa);
+        await ctx.progress(percent, messageFa);
+        if (!(await markFinalizing(deps, jobId))) {
+          controller.abort(new JobCanceledError(jobId));
+          throw new JobCanceledError(jobId);
+        }
+        committed = true;
       },
       async workDir() {
         workDir ??= await mkdtemp(path.join(tmpdir(), `tadv-${type}-`));
@@ -132,11 +176,19 @@ export async function runJob(
 
     const processor = registry[type] as JobProcessor<JobType>;
     const result: ProcessorResult = await processor(ctx);
-    if (controller.signal.aborted) throw controller.signal.reason ?? new JobCanceledError(jobId);
+    if (controller.signal.aborted && !committed) throw controller.signal.reason ?? new JobCanceledError(jobId);
 
     if (result.status === 'awaiting_confirmation') {
-      await markAwaitingConfirmation(deps, jobId, type, result);
-      return 'awaiting_confirmation';
+      // A generated preview is paid (reserved at creation); a preview of the user's own image is
+      // free (settle 0 releases the hold).
+      const [held] = await runtime.db.select({ tokensReserved: schema.jobs.tokensReserved }).from(schema.jobs).where(eq(schema.jobs.id, jobId)).limit(1);
+      const previewCharge = Math.max(0, Math.min(result.tokensCharged ?? 0, held?.tokensReserved ?? 0));
+      if (await markAwaitingConfirmation(deps, jobId, type, { ...result, tokensCharged: previewCharge })) {
+        await settleReservation(previewCharge);
+        return 'awaiting_confirmation';
+      }
+      await releaseReservation('canceled');
+      return 'canceled';
     }
 
     const [row] = await runtime.db
@@ -146,6 +198,11 @@ export async function runJob(
       .limit(1);
     const reserved = row?.tokensReserved ?? 0;
     const tokensCharged = Math.max(0, Math.min(result.tokensCharged ?? reserved, reserved));
+    if ((result.tokensCharged ?? 0) > reserved) {
+      // Processors check the real media length against the reservation before spending
+      // (assertReservationCovers); getting here means an estimate drifted — make it visible.
+      log.warn({ reserved, actual: result.tokensCharged }, 'job cost more than its reservation; charge capped');
+    }
 
     const stored = await markSucceeded(deps, jobId, type, {
       output: result.output,
@@ -158,14 +215,7 @@ export async function runJob(
       await releaseReservation('canceled');
       return 'canceled';
     }
-    if (payload.reservationId) {
-      // Never fail (and thus retry) a finished job because of billing; reconciliation sweeps stale reservations.
-      try {
-        await runtime.billing.settle(runtime.db, payload.reservationId, tokensCharged);
-      } catch (err) {
-        log.error({ err, reservationId: payload.reservationId }, 'failed to settle reservation');
-      }
-    }
+    await settleReservation(tokensCharged);
     await finished({ status: 'succeeded', output: result.output, tokensCharged });
     return 'succeeded';
   } catch (err) {
@@ -197,6 +247,49 @@ export async function runJob(
     o.shutdownSignal?.removeEventListener('abort', onShutdown);
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/** Error stored on jobs that BullMQ gave up on outside runJob (stalled limit, lost lock, lost job). */
+export function lostJobBody(): ApiErrorBody {
+  return {
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'job was lost by the worker (stalled or crashed)',
+    messageFa: 'پردازش این کار متوقف شد و انجام نشد؛ توکنی از شما کسر نشد. دوباره تلاش کنید.',
+  };
+}
+
+/**
+ * Fail a job whose processing ended without runJob's own bookkeeping: only if its row is still
+ * queued/running (markFailed is guarded, so a job runJob already finished is left alone), then
+ * release its reservation and run the after-job hooks (webhook, analytics). Returns true if it
+ * changed the row.
+ */
+export async function failLostJob(runtime: WorkerRuntimeWithBilling, payload: JobPayload, body: ApiErrorBody = lostJobBody()): Promise<boolean> {
+  const deps: LifecycleDeps = { db: runtime.db, redis: runtime.redis, now: runtime.now };
+  if (!(await markFailed(deps, payload.jobId, payload.type, body, true))) return false;
+  if (payload.type === 'render') {
+    await settleRenderQuota(runtime.db, payload.jobId, null).catch((err: unknown) => runtime.log.error({ err, jobId: payload.jobId }, 'failed to refund render quota of a lost job'));
+  }
+  if (payload.reservationId) {
+    await runtime.billing.release(runtime.db, payload.reservationId, 'failed').catch((err: unknown) => runtime.log.error({ err, jobId: payload.jobId }, 'failed to release reservation of a lost job'));
+  }
+  await afterJob(runtime, { payload, status: 'failed', error: body }).catch((err: unknown) => runtime.log.warn({ err, jobId: payload.jobId }, 'after-job hooks of a lost job failed'));
+  return true;
+}
+
+/**
+ * BullMQ `failed` listener: a job failed for the last time. runJob already finalized jobs it
+ * processed; this catches failures that never reached it — above all "job stalled more than
+ * allowable limit" (the worker process died twice mid-job, e.g. OOM-killed by Chrome/ffmpeg).
+ */
+export async function onQueueJobFailed(runtime: WorkerRuntimeWithBilling, job: TadvJob | undefined, err: Error | undefined): Promise<boolean> {
+  if (!job?.data) return false;
+  const stalled = /stalled more than allowable limit/i.test(err?.message ?? '');
+  const final = stalled || err?.name === 'UnrecoverableError' || job.attemptsMade >= (job.opts.attempts ?? 1);
+  if (!final) return false;
+  const changed = await failLostJob(runtime, job.data as JobPayload);
+  if (changed) runtime.log.error({ err, jobId: (job.data as JobPayload).jobId, stalled }, 'job failed outside the runner; finalized');
+  return changed;
 }
 
 function shutdownBody(): ApiErrorBody {
@@ -233,6 +326,9 @@ export function startWorkers(runtime: WorkerRuntimeWithBilling, opts: StartWorke
       worker: name === 'render' ? { lockDuration: 120_000, stalledInterval: 60_000 } : { lockDuration: 60_000 },
     });
     worker.on('error', (err) => runtime.log.error({ err, queue: name }, 'worker error'));
+    worker.on('failed', (job, err) => {
+      onQueueJobFailed(runtime, job, err).catch((e: unknown) => runtime.log.error({ err: e, queue: name }, 'finalizing a failed job failed'));
+    });
     return worker;
   });
   let closing: Promise<void> | null = null;

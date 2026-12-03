@@ -187,6 +187,18 @@ describe('LocalDiskStorage', () => {
   });
 });
 
+describe('LocalDiskStorage.copyObject', () => {
+  it('copies bytes and metadata; later writes to the source do not touch the copy', async () => {
+    await storage.putObject('uploads/u1/a1/n1', 'ORIGINAL', { contentType: 'video/mp4' });
+    const r = await storage.copyObject('uploads/u1/a1/n1', 'assets/u1/a1/original.mp4');
+    expect(r).toMatchObject({ key: 'assets/u1/a1/original.mp4', sizeBytes: 8 });
+    expect((await storage.stat('assets/u1/a1/original.mp4'))!.contentType).toBe('video/mp4');
+    await storage.putObject('uploads/u1/a1/n1', 'REPLACED-CONTENT');
+    expect(await readFile(storage.localPath('assets/u1/a1/original.mp4'), 'utf8')).toBe('ORIGINAL');
+    await expect(storage.copyObject('uploads/missing', 'assets/x')).rejects.toMatchObject({ code: 'not_found' });
+  });
+});
+
 describe('createStorage', () => {
   it('builds the local driver from env', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'tadv-env-'));

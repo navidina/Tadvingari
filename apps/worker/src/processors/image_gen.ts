@@ -27,6 +27,7 @@ export const processImageGen: JobProcessor<'image_gen'> = async (ctx) => {
     ctx.signal,
   );
   const dir = await ctx.workDir();
+  await ctx.commit(70, 'در حال ذخیرهٔ تصویر');
   const assetIds: string[] = [];
   for (const [i, img] of res.images.slice(0, input.count).entries()) {
     await ctx.progress(70 + Math.round((i / Math.max(1, res.images.length)) * 25), 'در حال ذخیرهٔ تصویر');

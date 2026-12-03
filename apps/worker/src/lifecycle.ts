@@ -17,6 +17,23 @@ export interface LifecycleDeps {
 
 const ACTIVE: JobStatus[] = ['queued', 'running'];
 
+/**
+ * Key set in `jobs.input` once a running job reached its commit point (ProcessorContext.commit):
+ * from then on its paid output is being stored, so the API refuses to cancel it (a cancel here used
+ * to refund the tokens while the stored output stayed in the user's library).
+ */
+export const FINALIZING_KEY = 'finalizing';
+
+/** running → running + finalizing flag. False if the job is no longer running (canceled meanwhile). */
+export async function markFinalizing(deps: LifecycleDeps, jobId: string): Promise<boolean> {
+  const rows = await deps.db
+    .update(schema.jobs)
+    .set({ input: sql`${schema.jobs.input} || jsonb_build_object(${FINALIZING_KEY}::text, true)` })
+    .where(and(eq(schema.jobs.id, jobId), eq(schema.jobs.status, 'running')))
+    .returning({ id: schema.jobs.id });
+  return rows.length > 0;
+}
+
 function clampProgress(p: number): number {
   return Math.max(0, Math.min(100, Math.round(p * 10) / 10));
 }
@@ -26,7 +43,8 @@ export async function markRunning(deps: LifecycleDeps, jobId: string, type: JobT
   const now = deps.now?.() ?? new Date();
   const rows = await deps.db
     .update(schema.jobs)
-    .set({ status: 'running', attempts: attempt, startedAt: sql`coalesce(${schema.jobs.startedAt}, ${now})`, error: null })
+    // A new attempt starts cancelable again (an earlier attempt may have reached its commit point).
+    .set({ status: 'running', attempts: attempt, startedAt: sql`coalesce(${schema.jobs.startedAt}, ${now})`, error: null, input: sql`${schema.jobs.input} - ${FINALIZING_KEY}::text` })
     .where(and(eq(schema.jobs.id, jobId), inArray(schema.jobs.status, ACTIVE)))
     .returning({ progress: schema.jobs.progress });
   if (rows.length === 0) return false;
@@ -79,7 +97,7 @@ export async function markAwaitingConfirmation<T extends JobType>(
   deps: LifecycleDeps,
   jobId: string,
   type: T,
-  input: { output: JobOutputMap[T]; provider?: string; providerCostUsd?: number },
+  input: { output: JobOutputMap[T]; provider?: string; providerCostUsd?: number; tokensCharged?: number },
 ): Promise<boolean> {
   const rows = await deps.db
     .update(schema.jobs)
@@ -89,6 +107,10 @@ export async function markAwaitingConfirmation<T extends JobType>(
       output: input.output as unknown as Record<string, unknown>,
       provider: input.provider ?? null,
       providerCostUsd: input.providerCostUsd ?? null,
+      // The preview's hold (if any) was settled by the runner; confirmation opens a new one.
+      reservationId: null,
+      tokensReserved: 0,
+      tokensCharged: input.tokensCharged ?? 0,
     })
     .where(and(eq(schema.jobs.id, jobId), eq(schema.jobs.status, 'running')))
     .returning({ id: schema.jobs.id });

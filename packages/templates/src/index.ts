@@ -13,12 +13,13 @@ export * from './types';
 export { TemplateRegistry } from './registry';
 export { escapeHtml, jsLiteral } from './util';
 export * from './catalog/index';
+export { marketplaceTemplateDef, type MarketplaceTemplateSource } from './marketplace';
 export { captionTemplates, motionTemplates, sceneTemplates };
 
 /** Every built-in template. */
 export const ALL_TEMPLATES: readonly TemplateDef[] = [...captionTemplates, ...motionTemplates, ...sceneTemplates];
 
-/** Default registry of built-in templates (marketplace templates are registered at runtime). */
+/** Default registry of built-in templates (marketplace templates: `templateLookupWith` + `marketplaceTemplateDef`). */
 export const registry = new TemplateRegistry(ALL_TEMPLATES);
 
 export function listTemplates(filter: TemplateFilter = {}): TemplateDef[] {
@@ -27,6 +28,16 @@ export function listTemplates(filter: TemplateFilter = {}): TemplateDef[] {
 
 export function getTemplate(id: string): TemplateDef | undefined {
   return registry.get(id);
+}
+
+/**
+ * Lookup of the built-in templates plus `extra` ones (e.g. approved marketplace templates loaded
+ * for one render). Built-ins win on an id clash.
+ */
+export function templateLookupWith(extra: Iterable<TemplateDef>): { get(id: string): TemplateDef | undefined } {
+  const more = new Map<string, TemplateDef>();
+  for (const def of extra) if (!registry.get(def.meta.id)) more.set(def.meta.id, def);
+  return { get: (id) => registry.get(id) ?? more.get(id) };
 }
 
 export function getTemplateOrThrow(id: string): TemplateDef {

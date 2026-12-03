@@ -92,7 +92,8 @@ describe('MockSttProvider', () => {
 describe('MockTtsProvider', () => {
   it('synthesizes a real WAV whose duration follows text length and speed', async () => {
     const tts = new MockTtsProvider();
-    expect(tts.listVoices('fa').map((v) => v.id)).toEqual(['fa-mina', 'fa-arash']);
+    expect(tts.listVoices('fa').map((v) => v.id)).toEqual(['fa-mina', 'fa-arash', 'fa-sara', 'fa-dariush', 'fa-nava']);
+    expect(tts.listVoices('fa').every((v) => v.language === 'fa' && v.nameFa.length > 0)).toBe(true);
     const short = await tts.synthesize({ text: 'سلام', language: 'fa' });
     const long = await tts.synthesize({ text: 'سلام به همه دوستان عزیز. امروز یک محصول فوق‌العاده را معرفی می‌کنیم که قیمت بسیار مناسبی دارد.', language: 'fa', voice: 'fa-arash' });
     const fast = await tts.synthesize({ text: 'سلام به همه دوستان عزیز. امروز یک محصول فوق‌العاده را معرفی می‌کنیم که قیمت بسیار مناسبی دارد.', language: 'fa', voice: 'fa-arash', speed: 2 });

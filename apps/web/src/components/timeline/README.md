@@ -90,6 +90,10 @@ call `createClipFromDragItem` + `insertClip` from `@/lib/timeline` (the playgrou
 - **Marquee**: drag on an empty lane area to box-select (Shift/Ctrl adds). Click empty area = seek +
   deselect. Shift/Ctrl+click toggles a clip in the selection.
 - **Zoom**: toolbar slider/buttons, Ctrl+wheel (anchored at the pointer), `+`/`-`, `\` fits the project.
+- **Reorder tracks**: drag the grip (⋮⋮, `data-track-grip`) in a track header up or down; a line shows
+  the drop position and pointer-up commits `moveTrack(doc, id, toIndex)` (Escape cancels). With the
+  grip focused, ↑/↓ move the track one row. Rows are drawn front-most first, so the helpers in
+  `layout.ts` (`trackIndexForRow`, `reorderTargetRow`) map rows to `doc.tracks` indices.
 - Rendering is virtualized horizontally (only clips and ruler ticks in the visible window ± 200 px);
   pointer moves are rAF-throttled and drags preview the result of the pure operation without calling
   `onChange` until pointer-up.

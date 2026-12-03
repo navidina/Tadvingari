@@ -23,6 +23,9 @@ import {
   listReviewQueue,
   listTokenPackages,
   pricingReview,
+  pricingReviewStatus,
+  acknowledgePricingReview,
+  PRICING_REVIEW_INTERVAL_DAYS,
   processPayout,
   purchaseTemplate,
   recomputePackagePrices,
@@ -120,6 +123,35 @@ describe('pricing', () => {
     expect(vg.margin).toBeCloseTo(1 - (0.4 * review.pricing.fxRate) / (40 * review.pricing.pricePerTokenRial), 6);
     expect(review.ops.every((o) => o.minTokensForTarget >= 0)).toBe(true);
     expect(review.packages).toHaveLength(4);
+    expect(review.review.intervalDays).toBe(PRICING_REVIEW_INTERVAL_DAYS);
+    expect(review.review.opsBelowTarget).toEqual(review.ops.filter((o) => !o.meetsTarget).map((o) => o.op));
+  });
+
+  it('tracks the monthly review cadence (config changes and explicit sign-off)', async () => {
+    await db.delete(schema.pricingConfigHistory);
+    await db.delete(schema.pricingConfig).where(eq(schema.pricingConfig.key, 'pricing_last_reviewed_at'));
+    const t0 = new Date();
+    const never = await pricingReviewStatus(db, t0);
+    expect(never).toMatchObject({ lastReviewedAt: null, daysSince: null, due: true, dueAt: null });
+
+    const signed = await acknowledgePricingReview(db, { now: t0 });
+    expect(signed.due).toBe(false);
+    expect(signed.daysSince).toBe(0);
+    expect(new Date(signed.dueAt!).getTime() - new Date(signed.lastReviewedAt!).getTime()).toBe(PRICING_REVIEW_INTERVAL_DAYS * 86_400_000);
+    const history = await db.select().from(schema.pricingConfigHistory).where(eq(schema.pricingConfigHistory.key, 'pricing_last_reviewed_at'));
+    expect(history).toHaveLength(1);
+
+    const later = new Date(new Date(signed.lastReviewedAt!).getTime() + 31 * 86_400_000);
+    const stale = await pricingReviewStatus(db, later);
+    expect(stale.due).toBe(true);
+    expect(stale.daysSince).toBe(31);
+    // An unrelated key does not count as a review; the FX rate does.
+    await setPricingConfig(db, { key: 'vat_percent', value: 10 });
+    expect((await pricingReviewStatus(db, later)).due).toBe(true);
+    const fx = (await db.select().from(schema.pricingConfig).where(eq(schema.pricingConfig.key, 'fx_rate_rial_per_usd')))[0]?.value ?? 1_000_000;
+    await setPricingConfig(db, { key: 'fx_rate_rial_per_usd', value: fx });
+    const afterFx = await pricingReviewStatus(db, new Date(Date.now() + 1000));
+    expect(afterFx.due).toBe(false);
   });
 });
 
@@ -206,6 +238,34 @@ describe('marketplace', () => {
 
     await archiveTemplate(db, { id: tpl.id, actorId: author.id, isAdmin: false });
     expect((await listMarketplace(db)).items.map((r) => r.id)).not.toContain(tpl.id);
+  });
+
+  it('gift, referral and adjust tokens earn the author nothing; only the paid part counts', async () => {
+    const author = await createUser(db);
+    const admin = await createUser(db, { role: 'admin' });
+    const tpl = await submitTemplate(db, { authorId: author.id, slug: 'sock-farm', meta: META, priceTokens: 10, sourceHtml: '<div></div>' });
+    await approveTemplate(db, { id: tpl.id, adminId: admin.id });
+    const soon = new Date(Date.now() + 7 * 86_400_000);
+
+    // A sock account holding only free tokens.
+    const sock = await createUser(db);
+    const sockWallet = await getOrCreateWallet(db, { type: 'user', userId: sock.id });
+    await credit(db, { walletId: sockWallet.id, amount: 5, source: 'grant', expiresAt: soon });
+    await credit(db, { walletId: sockWallet.id, amount: 3, source: 'referral_bonus', expiresAt: soon });
+    await credit(db, { walletId: sockWallet.id, amount: 2, source: 'adjust' });
+    const free = await purchaseTemplate(db, { marketplaceTemplateId: tpl.id, buyerId: sock.id, walletId: sockWallet.id });
+    expect(free.purchase.authorShareTokens).toBe(0);
+    expect(free.earning).toBeNull();
+
+    // A buyer mixing a gift (spent first, expires soonest) with purchased tokens: only 6 paid tokens earn.
+    const buyer = await createUser(db);
+    const wallet = await getOrCreateWallet(db, { type: 'user', userId: buyer.id });
+    await credit(db, { walletId: wallet.id, amount: 4, source: 'grant', expiresAt: soon });
+    await credit(db, { walletId: wallet.id, amount: 50, source: 'purchase' });
+    const mixed = await purchaseTemplate(db, { marketplaceTemplateId: tpl.id, buyerId: buyer.id, walletId: wallet.id });
+    const pricing = await getTokenPricing(db);
+    expect(mixed.purchase.authorShareTokens).toBe(Math.floor((6 * 70) / 100));
+    expect(mixed.earning).toMatchObject({ amountTokens: 4, amountRial: 4 * pricing.pricePerTokenRial });
   });
 
   it('free templates can be claimed without tokens and give no earnings', async () => {

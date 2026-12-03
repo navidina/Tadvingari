@@ -10,6 +10,7 @@ import { IconAlert, IconClock, IconFilm, IconRefresh } from '@/components/ui/ico
 import { TableWrap, tdClass, thClass } from '@/components/ui/misc';
 import { Alert, Badge, Button, Card, CardHeader, PageHeader, Select, Skeleton, StatCard } from '@/components/ui/primitives';
 import { cn } from '@/lib/cn';
+import { StackTable } from '@/components/ui/stack-table';
 
 export function JobsMonitorPage() {
   const apis = useApis();
@@ -59,7 +60,7 @@ export function JobsMonitorPage() {
           <p className="mt-3 text-sm text-fg-muted">در این بازه کاری ثبت نشده است.</p>
         ) : o ? (
           <TableWrap className="mt-3">
-            <table className="w-full">
+            <StackTable>
               <thead>
                 <tr>
                   {['نوع', 'صف', 'اجرا', 'موفق', 'ناموفق', 'میانگین انتظار', 'میانگین اجرا', 'توکن', 'هزینهٔ دلاری'].map((h) => (
@@ -84,7 +85,7 @@ export function JobsMonitorPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </StackTable>
           </TableWrap>
         ) : (
           <Skeleton className="mt-3 h-32 w-full" />
@@ -127,7 +128,7 @@ export function JobsMonitorPage() {
           <p className="mt-3 text-sm text-fg-muted">کاری با این وضعیت پیدا نشد.</p>
         ) : jobs.data ? (
           <TableWrap className="mt-3">
-            <table className="w-full">
+            <StackTable>
               <thead>
                 <tr>
                   {['شناسه', 'نوع', 'وضعیت', 'پیشرفت', 'ارائه‌دهنده', 'توکن', 'ایجاد'].map((h) => (
@@ -157,7 +158,7 @@ export function JobsMonitorPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </StackTable>
           </TableWrap>
         ) : (
           <Skeleton className="mt-3 h-40 w-full" />

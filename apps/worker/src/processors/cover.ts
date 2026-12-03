@@ -128,7 +128,7 @@ export const processCover: JobProcessor<'cover'> = async (ctx) => {
     design = fallbackCoverDesign(designInput);
   }
 
-  await ctx.progress(20, 'در حال آماده‌سازی تصویر زمینه');
+  await ctx.commit(20, 'در حال آماده‌سازی تصویر زمینه');
   const bg = await coverBackground(ctx, owner, project, design, input.aspect);
 
   await ctx.progress(40, 'در حال چیدمان عنوان');

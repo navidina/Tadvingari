@@ -15,6 +15,7 @@ import { PlayerControls } from '@/components/preview/PlayerControls';
 import { PreviewPlayer } from '@/components/preview/PreviewPlayer';
 import { usePlaybackState } from '@/components/preview/playback-store';
 import { ClipInspector, Timeline } from '@/components/timeline';
+import { isBehindModal } from '@/lib/timeline';
 import { AspectSwitch } from './AspectSwitch';
 import { toTimelineAsset } from './doc-actions';
 import { EditorToolbar } from './EditorToolbar';
@@ -238,12 +239,12 @@ function PanelBody({ id }: { id: PanelId }) {
 
 /** Aspect-correct preview box that fits the available space (container query units). */
 function PreviewStage({ aspect }: { aspect: Aspect }) {
-  const { doc, assetUrls, watermark, playback } = useEditor();
+  const { doc, assetUrls, watermark, brandKit, playback } = useEditor();
   const [w, h] = aspect.split(':').map(Number) as [number, number];
   return (
     <div className="h-[38dvh] min-h-[220px] w-full lg:h-auto lg:min-h-0 lg:flex-1" style={{ containerType: 'size' }}>
       <div className="mx-auto h-full" style={{ width: `min(100cqw, calc(100cqh * ${w} / ${h}))`, maxHeight: `calc(100cqw * ${h} / ${w})` }}>
-        <PreviewPlayer doc={doc} assets={assetUrls} watermark={watermark} store={playback} className="size-full rounded-xl shadow-lg ring-1 ring-black/10" />
+        <PreviewPlayer doc={doc} assets={assetUrls} watermark={watermark} brandKit={brandKit} store={playback} className="size-full rounded-xl shadow-lg ring-1 ring-black/10" />
       </div>
     </div>
   );
@@ -317,6 +318,8 @@ function useEditorShortcuts(enabled: boolean) {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return;
+      // Undo/redo/play must not act on the document behind an open dialog.
+      if (isBehindModal(e.target)) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.code === 'KeyZ') {
         e.preventDefault();

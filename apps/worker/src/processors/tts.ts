@@ -24,6 +24,7 @@ export const processTts: JobProcessor<'tts'> = async (ctx) => {
   const dir = await ctx.workDir();
   const raw = await writeBytes(dir, 'tts-raw', res.audio, res.mime);
   const m4a = await toM4a(raw, path.join(dir, 'voiceover.m4a'), ctx.signal);
+  await ctx.commit(75, 'در حال ذخیرهٔ صدا');
   const asset = await storeAsset(runtime, {
     owner,
     kind: 'audio',
@@ -46,7 +47,8 @@ export const processTts: JobProcessor<'tts'> = async (ctx) => {
         {
           id: createId('trk'),
           kind: 'audio',
-          clips: [{ id: createId('clip'), kind: 'audio', assetId: asset.id, start: 0, duration: durationSec, mediaStart: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0.1 }],
+          // A voice-over is independent of the footage: silence cuts must not chop it.
+          clips: [{ id: createId('clip'), kind: 'audio', assetId: asset.id, start: 0, duration: durationSec, mediaStart: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0.1, ignoreCuts: true }],
         },
       ],
     }));

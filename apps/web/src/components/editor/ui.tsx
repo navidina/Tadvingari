@@ -31,7 +31,9 @@ const VARIANTS: Record<Variant, string> = {
   primary: 'bg-primary text-primary-fg hover:bg-brand-700 shadow-sm disabled:bg-brand-300 dark:disabled:bg-brand-900',
   secondary: 'border border-border bg-surface text-fg hover:bg-surface-muted',
   ghost: 'text-fg hover:bg-surface-muted',
-  danger: 'bg-danger text-white hover:opacity-90',
+  // Fixed red-600, not the --danger token: in dark mode --danger is a light red for text on dark
+  // surfaces, which leaves white button text at 2.8:1.
+  danger: 'bg-red-600 text-white hover:bg-red-700',
   accent: 'bg-accent-500 text-white hover:bg-accent-600 shadow-sm',
 };
 const SIZES: Record<Size, string> = {
@@ -206,6 +208,10 @@ export function Dialog({
 }) {
   const titleId = useId();
   const panel = useRef<HTMLDivElement>(null);
+  // Callers pass inline closures; keep the latest in a ref so a parent re-render does not re-run
+  // the open effect (which restores focus to the opener and then refocuses the first button).
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   useEffect(() => {
@@ -214,7 +220,7 @@ export function Dialog({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && dismissible) {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
       if (e.key === 'Tab' && panel.current) {
         const items = panel.current.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])');
@@ -237,7 +243,7 @@ export function Dialog({
       document.removeEventListener('keydown', onKey, true);
       prev?.focus?.();
     };
-  }, [open, onClose, dismissible]);
+  }, [open, dismissible]);
   if (!open || !mounted) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" dir="rtl">

@@ -1,5 +1,5 @@
 import type { CaptionPosition, CaptionSegment, ParamDef, TemplateCategory, TemplateMeta } from '@tadvingari/shared';
-import { detectDirection, normalizePersian } from '@tadvingari/shared';
+import { containsPersian, detectDirection, normalizePersian } from '@tadvingari/shared';
 import type { TemplateDef, TemplateOutput, TemplateRenderContext } from '../types';
 import { clamp, px, round, safeColor } from './css';
 import { fontStack, fontsToBundle, resolveFontFamily } from './fonts';
@@ -160,12 +160,21 @@ export function groupCaptionWords(segments: readonly CaptionSegment[], opts: Gro
     groups.push({
       start: round(first.start),
       end: round(end),
-      dir: detectDirection(chunk.map((w) => w.text).join(' ')),
+      dir: groupDirection(chunk.map((w) => w.text).join(' ')),
       words: outWords,
       fit: longest > opts.charsPerLine ? round(opts.charsPerLine / longest, 2) : 1,
     });
   });
   return groups;
+}
+
+/**
+ * Paragraph direction of a caption group. Words are inline-block spans (bidi-neutral), so their
+ * visual order follows this direction alone: any Persian letter makes the group RTL even when it
+ * starts with an English word ("Instagram رو باز کنید"); LTR runs are isolated by wordsToHtml.
+ */
+export function groupDirection(text: string): 'rtl' | 'ltr' {
+  return containsPersian(text) ? 'rtl' : detectDirection(text);
 }
 
 /** Demo segments for gallery previews when no transcript is attached. */
@@ -344,7 +353,8 @@ export function defineCaptionStyle(spec: CaptionStyleSpec): TemplateDef {
         );
         const body = spec.lineWrap ? `<span class="${scope.c('ln')}">${words}</span>` : words;
         const tail = spec.groupTail ? spec.groupTail(scope) : '';
-        const style = g.fit < 1 ? ` style="font-size:${g.fit}em"` : '';
+        // Absolute size: an em value would resolve against the (unsized) parent, i.e. 16px.
+        const style = g.fit < 1 ? ` style="font-size:${px(fontPx * g.fit)}"` : '';
         return `<div class="${scope.c('g')}" dir="${g.dir}"${style}>${body}${tail}</div>`;
       })
       .join('\n');

@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { and, desc, eq, inArray, schema } from '@tadvingari/db';
 import {
@@ -18,6 +18,7 @@ import { getTeamRole } from '../../lib/context';
 import { track } from '../../lib/analytics';
 import { validate } from '../../lib/validate';
 import { validateTemplateParams } from '../../services/public-renders';
+import { recordCaptionCorrections } from '../../services/caption-corrections';
 import { loadReadyAsset } from '../../services/editor/assets';
 import { beforeCursor, contextPlan, decodeCursor, encodeCursor, ownerContext, page } from '../../services/editor/common';
 import { exportBodySchema, exportEstimateQuerySchema, exportProject, quoteExport } from '../../services/editor/export';
@@ -80,6 +81,18 @@ const baseOnlySchema = z.object({ baseVersionId: z.string().nullable().optional(
 
 function stripExt(name: string): string {
   return name.replace(/\.[a-z0-9]{1,8}$/i, '').trim().slice(0, 120);
+}
+
+/**
+ * Keep the user's caption corrections (opt-in, personal projects only) after a save. Best effort:
+ * a failure here never fails the save.
+ */
+async function recordCorrectionsSafe(req: FastifyRequest, project: typeof schema.projects.$inferSelect, doc: ProjectDoc): Promise<void> {
+  try {
+    await recordCaptionCorrections(req.server.db, { userId: req.user!.id, project, doc, now: req.server.now() });
+  } catch (err) {
+    req.log.warn({ err, projectId: project.id }, 'recording caption corrections failed');
+  }
 }
 
 const projectsRoutes: FastifyPluginAsync = async (app) => {
@@ -180,6 +193,7 @@ const projectsRoutes: FastifyPluginAsync = async (app) => {
     const project = await loadProject(app, req.user!.id, params.id, 'projects.edit');
     await assertDocForProject(app.db, project, body.doc);
     const res = await saveVersion(app, req.user!.id, project.id, { doc: body.doc, baseVersionId: body.baseVersionId, label: body.label ?? null, autosave: body.autosave });
+    await recordCorrectionsSafe(req, project, body.doc);
     return { project: await projectToDto(app, res.project), version: versionToDto(res.version), coalesced: res.coalesced };
   });
 
@@ -189,6 +203,7 @@ const projectsRoutes: FastifyPluginAsync = async (app) => {
     await assertDocForProject(app.db, project, body.doc);
     const named = Boolean(body.label);
     const res = await saveVersion(app, req.user!.id, project.id, { doc: body.doc, baseVersionId: body.baseVersionId, label: body.label ?? null, autosave: named ? false : body.autosave });
+    await recordCorrectionsSafe(req, project, body.doc);
     return reply.status(201).send({ project: await projectToDto(app, res.project), version: versionToDto(res.version), coalesced: res.coalesced });
   });
 

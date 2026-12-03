@@ -25,6 +25,28 @@ export function isLtrWord(word: string): boolean {
   return !containsPersian(word) && detectDirection(word) === 'ltr';
 }
 
+/**
+ * A word without letters that holds Latin digits ("15", "2.0", "#3"). Right after an LTR word it
+ * belongs to that LTR run, as in the Unicode bidi algorithm (European numbers after a Latin
+ * letter resolve LTR): "iPhone 15 Pro" stays in that order inside Persian text.
+ */
+function isLatinNumberWord(word: string): boolean {
+  return /[0-9]/.test(word) && !/\p{L}/u.test(word);
+}
+
+/** ARABIC LETTER MARK: invisible, strong right-to-left (bidi class AL). */
+const ALM = '\u061c';
+
+/**
+ * A Persian-digit percentage ("۲۰٪", "۱۲.۵%"). In running Persian text the digits follow a
+ * Persian letter, resolve as Arabic numbers and the percent sign sits on their left; alone in a
+ * word span (isolated inline-block) they resolve as European numbers and the sign jumps to the
+ * right. A leading ALM restores the running-text order, so the video matches what the user typed.
+ */
+function isPersianPercentWord(word: string): boolean {
+  return /[\u06f0-\u06f9]/.test(word) && /[٪%‰؉؊]/.test(word) && !/\p{L}/u.test(word);
+}
+
 /** Visible character count (ignores ZWNJ and combining marks) — used for width estimates. */
 export function visibleLength(text: string): number {
   return [...text.replace(/[‌‍ً-ٰٟ]/g, '')].length;
@@ -42,8 +64,9 @@ export interface WordSpanOptions {
 }
 
 /**
- * Words → markup. Consecutive LTR words (English names, handles…) are wrapped in an isolated
- * `dir="ltr"` span so their order is not reversed inside the RTL paragraph; DOM order always
+ * Words → markup. Consecutive LTR words (English names, handles…, plus Latin numbers that follow
+ * them) are wrapped in an isolated `dir="ltr"` span so their order is not reversed inside the RTL
+ * paragraph; DOM order always
  * equals reading/timing order, so `querySelectorAll(word)` returns words in spoken order.
  */
 export function wordsToHtml(words: readonly string[], opts: WordSpanOptions): string {
@@ -54,11 +77,11 @@ export function wordsToHtml(words: readonly string[], opts: WordSpanOptions): st
     ltrRun = [];
   };
   words.forEach((word, i) => {
-    const escaped = escapeHtml(word);
+    const escaped = (isPersianPercentWord(word) ? ALM : '') + escapeHtml(word);
     const inner = opts.inner ? opts.inner(escaped, i) : escaped;
     const attrs = opts.attrs ? ` ${opts.attrs(i)}` : '';
     const span = `<span class="${opts.wordClass}"${attrs}>${inner}</span>`;
-    if (isLtrWord(word)) ltrRun.push(span);
+    if (isLtrWord(word) || (ltrRun.length > 0 && isLatinNumberWord(word))) ltrRun.push(span);
     else {
       flush();
       out.push(span);

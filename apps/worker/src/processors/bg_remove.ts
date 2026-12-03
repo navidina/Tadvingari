@@ -28,7 +28,7 @@ export const processBgRemove: JobProcessor<'bg_remove'> = async (ctx) => {
   await ctx.progress(10, 'در حال حذف پس‌زمینه');
   const res = await runtime.ai.bgRemoval.removeBackground({ image: bytes, mime }, ctx.signal);
   if (sniffImageMime(res.image) !== 'image/png') throw new AppError('PROVIDER_ERROR', { messageFa: 'خروجی حذف پس‌زمینه معتبر نبود.' });
-  await ctx.progress(80, 'در حال ذخیرهٔ تصویر');
+  await ctx.commit(80, 'در حال ذخیرهٔ تصویر');
   const out = await writeBytes(dir, 'no-bg', res.image, 'image/png');
   const base = path.parse(asset.filename).name.slice(0, 80) || 'image';
   const stored = await storeAsset(runtime, {

@@ -67,7 +67,7 @@ export function ownerColumns(ctx: OwnerContext): { ownerType: 'user' | 'team'; u
 }
 
 /** WHERE clause selecting rows of the context's owner (personal rows have no team). */
-export function ownerWhere(ctx: OwnerContext, cols: { userId: PgColumn; teamId: PgColumn; ownerType?: PgColumn }): SQL {
+export function ownerWhere(ctx: Pick<OwnerContext, 'userId' | 'teamId'>, cols: { userId: PgColumn; teamId: PgColumn; ownerType?: PgColumn }): SQL {
   if (ctx.teamId) return eq(cols.teamId, ctx.teamId);
   const personal = and(eq(cols.userId, ctx.userId), cols.ownerType ? eq(cols.ownerType, 'user') : undefined);
   return personal!;

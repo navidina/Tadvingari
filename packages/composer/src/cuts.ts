@@ -16,7 +16,8 @@ import type {
  * output. Everything after a removed range shifts left by its length. Concretely:
  * - video and audio clips are split into sub-clips around every removed range; each sub-clip
  *   keeps playing its source from the right offset (`mediaStart` advances by the skipped time ×
- *   speed), so the removed media is skipped;
+ *   speed), so the removed media is skipped; audio clips marked `ignoreCuts` (voice-over,
+ *   narration recorded for the edited video) only have their start remapped and play whole;
  * - text, image and motion clips are not split (that would replay their entrance animation):
  *   their start and end are remapped, so they shrink by the removed time they overlapped and
  *   disappear when fully inside a removed range;
@@ -115,6 +116,8 @@ function splitMediaClip<C extends VideoClip | AudioClip>(clip: C, cuts: readonly
 }
 
 function remapClip(clip: Clip, cuts: readonly CutRange[]): Clip[] {
+  // Independent audio (voice-over) keeps playing in one piece from its remapped start.
+  if (clip.kind === 'audio' && clip.ignoreCuts) return [{ ...clip, start: remapTime(clip.start, cuts) }];
   if (clip.kind === 'video' || clip.kind === 'audio') return splitMediaClip(clip, cuts);
   const start = remapTime(clip.start, cuts);
   const end = remapTime(clip.start + clip.duration, cuts);

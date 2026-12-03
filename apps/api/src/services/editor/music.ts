@@ -195,7 +195,10 @@ const AUDIO_EXT: Record<string, string> = { 'audio/mpeg': 'mp3', 'audio/wav': 'w
  * Ingest an audio file (already on local disk) as a system asset: sniff, probe, upload to
  * `system/music/<slug>.<ext>`. Returns the asset row.
  */
-export async function ingestSystemAudio(app: FastifyInstance, file: string, slug: string, filename: string): Promise<typeof schema.assets.$inferSelect> {
+/** What ingesting a system audio file needs (a Fastify app satisfies it; so do CLI scripts). */
+export type SystemAudioDeps = Pick<FastifyInstance, 'db' | 'storage' | 'now'>;
+
+export async function ingestSystemAudio(app: SystemAudioDeps, file: string, slug: string, filename: string): Promise<typeof schema.assets.$inferSelect> {
   const sniff = sniffBuffer(await readHead(createReadStream(file)));
   if (!sniff || !(sniff.family === 'audio' || sniff.mime === 'video/mp4' || sniff.mime === 'video/webm')) {
     throw new AppError('UNSUPPORTED_MEDIA', { messageFa: 'فایل صوتی معتبر نیست (mp3، wav، ogg، aac یا m4a).', details: { detected: sniff?.mime ?? null } });

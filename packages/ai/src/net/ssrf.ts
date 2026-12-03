@@ -43,6 +43,8 @@ for (const [net, prefix] of [
 for (const [net, prefix] of [
   ['::', 128], // unspecified
   ['::1', 128], // loopback
+  ['::', 96], // IPv4-compatible (deprecated; ::7f00:1 = 127.0.0.1)
+  ['::ffff:0:0:0', 96], // SIIT IPv4-translated
   ['64:ff9b::', 96], // NAT64 (may map to internal IPv4)
   ['64:ff9b:1::', 48],
   ['100::', 64], // discard

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { ALL_TEMPLATES } from '@tadvingari/templates';
 import { OCCASION_LABELS_FA } from '@tadvingari/shared';
 import { PricingSection } from '@/components/marketing/pricing-section';
+import { HeroVideo } from '@/components/marketing/hero-video';
 import { SiteFooter } from '@/components/marketing/site-footer';
 import { SiteHeader } from '@/components/marketing/site-header';
 import { WaitlistForm } from '@/components/marketing/waitlist-form';
@@ -98,17 +99,7 @@ function PhoneMockup() {
     <div className="relative mx-auto w-[15.5rem] sm:w-[17.5rem]">
       <div aria-hidden="true" className="absolute -inset-10 -z-10 rounded-full bg-gradient-to-tr from-brand-500/35 via-fuchsia-400/20 to-accent-400/35 blur-3xl" />
       <div className="overflow-hidden rounded-[2.4rem] border-[7px] border-[#17112b] bg-[#17112b] shadow-[0_30px_80px_-20px_rgba(46,16,101,0.55)]">
-        <video
-          src="/samples/hero.mp4"
-          poster="/samples/hero.jpg"
-          autoPlay
-          muted
-          loop
-          playsInline
-          preload="metadata"
-          className="block aspect-[9/16] w-full rounded-[1.9rem] object-cover"
-          aria-label="نمونهٔ ویدیوی ساخته‌شده با قالب‌های نوروز، حراج و یلدا"
-        />
+        <HeroVideo className="rounded-[1.9rem]" label="نمونهٔ ویدیوی ساخته‌شده با قالب‌های نوروز، حراج و یلدا" />
       </div>
       <div className="absolute -start-14 top-16 hidden items-center gap-2 rounded-2xl border border-border bg-surface/95 px-3 py-2 text-sm font-bold shadow-lg backdrop-blur sm:flex">
         <span className="grid size-8 place-items-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
@@ -189,7 +180,7 @@ export default function HomePage() {
             <ol className="mt-12 grid gap-5 md:grid-cols-3">
               {STEPS.map((s, i) => (
                 <li key={s.title} className="relative rounded-[1.25rem] border border-border bg-surface p-6">
-                  <span className="absolute end-5 top-4 text-5xl font-black text-brand-100 dark:text-brand-900/60">{faNum(i + 1)}</span>
+                  <span aria-hidden="true" className="absolute end-5 top-4 text-5xl font-black text-brand-100 dark:text-brand-800/80">{faNum(i + 1)}</span>
                   <span className="grid size-11 place-items-center rounded-xl bg-accent-100 text-accent-800 dark:bg-accent-900/40 dark:text-accent-200">{s.icon}</span>
                   <h3 className="mt-4 font-black">{s.title}</h3>
                   <p className="mt-1.5 text-sm leading-7 text-fg-muted">{s.body}</p>

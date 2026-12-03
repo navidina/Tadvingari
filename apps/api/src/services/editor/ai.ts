@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { estimateOp, queuePriority, type OpEstimate } from '@tadvingari/billing';
+import { and, count, eq, inArray, schema, sql } from '@tadvingari/db';
 import {
   AI_JOB_TYPES,
   AppError,
@@ -12,6 +13,7 @@ import {
   type AiJobType,
   type EstimateInput,
   type JobInput,
+  type Language,
   type ProjectDoc,
 } from '@tadvingari/shared';
 import { assertCallbackUrl, WebhookUrlError } from '../../lib/webhooks';
@@ -54,6 +56,8 @@ export const aiRequestSchemas = {
     voice: z.string().max(64).optional(),
     targetDurationSec: z.number().min(5).max(180).default(30),
     projectId: id.optional(),
+    /** Render the new project when done (free plan-quality render, quota checked by the worker). */
+    autoRender: z.boolean().default(false),
   }),
   long_to_shorts: z.object({
     teamId,
@@ -62,11 +66,21 @@ export const aiRequestSchemas = {
     targetDurationSec: z.number().min(10).max(120).default(45),
     aspect: aspectSchema.default('9:16'),
     captionStyleId: z.string().max(80).optional(),
+    /** Render every created short when done (plan quality/watermark, quota checked by the worker). */
+    autoRender: z.boolean().default(false),
   }),
   translate: z.object({ teamId, projectId: id, sourceLanguage: languageSchema.default('fa'), targetLanguage: languageSchema, applyToProject: z.boolean().default(true) }),
   dub: z.object({ teamId, assetId: id.optional(), projectId: id.optional(), sourceLanguage: languageSchema.default('fa'), targetLanguage: languageSchema, voice: z.string().max(64).optional() }),
   image_gen: z.object({ teamId, prompt, aspect: aspectSchema.default('1:1'), count: z.number().int().min(1).max(4).default(1), style: z.string().max(64).optional() }),
-  video_gen: z.object({ teamId, prompt, aspect: aspectSchema.default('9:16'), durationSec: z.union([z.literal(5), z.literal(10)]).default(5), imageAssetId: id.optional() }),
+  video_gen: z.object({
+    teamId,
+    prompt,
+    aspect: aspectSchema.default('9:16'),
+    durationSec: z.union([z.literal(5), z.literal(10)]).default(5),
+    imageAssetId: id.optional(),
+    /** Links the job to a project so `GET /v1/jobs?projectId=` can resume an awaiting preview. */
+    projectId: id.optional(),
+  }),
   bg_remove: z.object({ teamId, assetId: id }),
   cover: z.object({ teamId, title: z.string().trim().min(1).max(120), subtitle: z.string().max(200).optional(), aspect: aspectSchema.default('9:16'), projectId: id.optional(), assetId: id.optional(), style: z.string().max(64).optional() }),
 } as const satisfies Record<AiJobType, z.ZodType>;
@@ -146,6 +160,37 @@ async function mediaSource(app: FastifyInstance, ctx: OwnerContext, body: { asse
   return { asset, project };
 }
 
+/** A TTS voice as listed by `GET /v1/ai/voices`. */
+export interface VoiceView {
+  id: string;
+  nameFa: string;
+  language: Language;
+  gender: 'female' | 'male' | 'neutral';
+  /** The provider's default voice for this language (used when a request names none). */
+  default: boolean;
+}
+
+/** Voices of the configured TTS provider (optionally one language); the first per language is its default. */
+export function listVoices(app: FastifyInstance, language?: Language): VoiceView[] {
+  const seen = new Set<string>();
+  return app.ai.tts.listVoices(language).map((v) => {
+    const isDefault = !seen.has(v.language);
+    seen.add(v.language);
+    return { id: v.id, nameFa: v.nameFa, language: v.language, gender: v.gender, default: isDefault };
+  });
+}
+
+/** 400 when a request names a voice the TTS provider does not offer for `language`. */
+function assertVoice(app: FastifyInstance, voice: string | undefined, language: Language): void {
+  if (!voice) return;
+  const voices = app.ai.tts.listVoices(language);
+  if (!voices.length || voices.some((v) => v.id === voice)) return;
+  throw new AppError('VALIDATION_ERROR', {
+    messageFa: 'این صدا برای زبان انتخاب‌شده در دسترس نیست؛ یکی از صداهای فهرست را انتخاب کنید.',
+    details: { issues: [{ path: 'voice', message: `unknown voice for ${language}`, code: 'invalid_value' }], voices: voices.map((v) => v.id) },
+  });
+}
+
 function seconds(asset: AssetRow): number {
   return Math.max(0, asset.durationSec ?? 0);
 }
@@ -184,6 +229,7 @@ async function prepareParsed(app: FastifyInstance, ctx: OwnerContext, type: AiJo
     }
     case 'tts': {
       const r = body as Omit<AiRequest<'tts'>, 'teamId'>;
+      assertVoice(app, r.voice, r.language);
       const project = r.projectId ? await projectFor(app, ctx, r.projectId, true) : null;
       return { input: r, estimate: { seconds: estimateSpeechSeconds(r.text, r.speed) }, projectId: project?.id ?? null };
     }
@@ -195,14 +241,15 @@ async function prepareParsed(app: FastifyInstance, ctx: OwnerContext, type: AiJo
     }
     case 'text_to_video': {
       const r = body as Omit<AiRequest<'text_to_video'>, 'teamId'>;
+      assertVoice(app, r.voice, 'fa');
       if (!r.prompt && !r.productUrl) {
         throw new AppError('VALIDATION_ERROR', { messageFa: 'متن یا لینک محصول را وارد کنید.', details: { issues: [{ path: 'prompt', message: 'prompt or productUrl is required', code: 'required' }] } });
       }
       let productUrl: string | undefined;
       if (r.productUrl) {
-        const isProd = app.env.NODE_ENV === 'production';
         try {
-          productUrl = assertCallbackUrl(r.productUrl, { allowHttp: true, allowPrivate: !isProd }).toString();
+          // Private/loopback hosts only with ALLOW_PRIVATE_FETCH (tests); the worker re-checks DNS.
+          productUrl = assertCallbackUrl(r.productUrl, { allowHttp: true, allowPrivate: app.env.ALLOW_PRIVATE_FETCH }).toString();
         } catch (err) {
           throw new AppError('VALIDATION_ERROR', {
             messageFa: 'لینک محصول معتبر نیست.',
@@ -240,6 +287,7 @@ async function prepareParsed(app: FastifyInstance, ctx: OwnerContext, type: AiJo
       if (r.sourceLanguage === r.targetLanguage) {
         throw new AppError('VALIDATION_ERROR', { messageFa: 'زبان مقصد باید با زبان مبدأ متفاوت باشد.', details: { issues: [{ path: 'targetLanguage', message: 'must differ from sourceLanguage', code: 'invalid_value' }] } });
       }
+      assertVoice(app, r.voice, r.targetLanguage);
       const { asset, project } = await mediaSource(app, ctx, r, true);
       return { input: { ...r, assetId: asset.id, ...(project ? { projectId: project.id } : {}) }, estimate: { seconds: seconds(asset) }, projectId: project?.id ?? null };
     }
@@ -250,7 +298,8 @@ async function prepareParsed(app: FastifyInstance, ctx: OwnerContext, type: AiJo
     case 'video_gen': {
       const r = body as Omit<AiRequest<'video_gen'>, 'teamId'>;
       if (r.imageAssetId) await assetFor(app, ctx, r.imageAssetId, ['image', 'logo']);
-      return { input: { ...r, confirmed: false }, estimate: { seconds: r.durationSec }, projectId: null };
+      const project = r.projectId ? await projectFor(app, ctx, r.projectId, true) : null;
+      return { input: { ...r, confirmed: false }, estimate: { seconds: r.durationSec }, projectId: project?.id ?? null };
     }
     case 'bg_remove': {
       const r = body as Omit<AiRequest<'bg_remove'>, 'teamId'>;
@@ -272,17 +321,61 @@ export interface OpEstimateView extends OpEstimate {
   /** Seconds the estimate was computed from (media length / output length), when time-based. */
   seconds: number | null;
   count: number | null;
+  /**
+   * Tokens charged for the preview of a confirmation op before the user confirms (video_gen
+   * without a start image generates its preview frame like one image_gen); 0 = free preview.
+   * `tokens` is the price of the final run, charged on confirm; `sufficient` covers both.
+   */
+  previewTokens: number;
 }
 
-export async function estimatePrepared(app: FastifyInstance, ctx: OwnerContext, prepared: Pick<PreparedOp<AiJobType>, 'type' | 'estimate'>): Promise<OpEstimateView> {
+export async function estimatePrepared(app: FastifyInstance, ctx: OwnerContext, prepared: Pick<PreparedOp<AiJobType>, 'type' | 'estimate' | 'input'>): Promise<OpEstimateView> {
   const est = await estimateOp(app.db, tokenOpForJobType(prepared.type), prepared.estimate);
+  const previewTokens = await previewCost(app, prepared);
   const wallet = await contextWallet(app, ctx);
   const available = await availableTokens(app.db, wallet.id, app.now());
-  return { ...est, available, sufficient: available >= est.tokens, seconds: prepared.estimate.seconds ?? null, count: prepared.estimate.count ?? null };
+  return {
+    ...est,
+    available,
+    sufficient: available >= est.tokens + previewTokens,
+    seconds: prepared.estimate.seconds ?? null,
+    count: prepared.estimate.count ?? null,
+    previewTokens,
+  };
 }
 
 export interface RunOpResult extends CreatedJob {
   estimate: OpEstimateView;
+}
+
+/** Open (unconfirmed) video_gen previews one user may have at a time. */
+export const MAX_OPEN_VIDEO_PREVIEWS = 3;
+
+/** Tokens of the preview a confirmation op generates before confirmation (0 = none / user's image). */
+async function previewCost(app: FastifyInstance, prepared: Pick<PreparedOp<AiJobType>, 'type' | 'input'>): Promise<number> {
+  if (prepared.type !== 'video_gen') return 0;
+  if ((prepared.input as { imageAssetId?: string | null }).imageAssetId) return 0;
+  return (await estimateOp(app.db, 'image_gen', { count: 1 })).tokens;
+}
+
+async function assertPreviewSlots(app: FastifyInstance, ctx: OwnerContext): Promise<void> {
+  const [row] = await app.db
+    .select({ n: count() })
+    .from(schema.jobs)
+    .where(
+      and(
+        eq(schema.jobs.userId, ctx.userId),
+        eq(schema.jobs.type, 'video_gen'),
+        inArray(schema.jobs.status, ['queued', 'running', 'awaiting_confirmation']),
+        sql`coalesce((${schema.jobs.input} ->> 'confirmed')::boolean, false) = false`,
+      ),
+    );
+  if ((row?.n ?? 0) >= MAX_OPEN_VIDEO_PREVIEWS) {
+    throw new AppError('RATE_LIMITED', {
+      messageFa: `حداکثر ${fa(MAX_OPEN_VIDEO_PREVIEWS)} پیش‌نمایش تأییدنشدهٔ ویدیو می‌توانید داشته باشید؛ ابتدا یکی را تأیید یا لغو کنید.`,
+      details: { limit: MAX_OPEN_VIDEO_PREVIEWS },
+    });
+  }
 }
 
 /**
@@ -292,11 +385,16 @@ export interface RunOpResult extends CreatedJob {
 export async function runOp<T extends AiJobType>(app: FastifyInstance, ctx: OwnerContext, prepared: PreparedOp<T>): Promise<RunOpResult> {
   const estimate = await estimatePrepared(app, ctx, prepared);
   const needsConfirm = OP_COSTS[tokenOpForJobType(prepared.type)].requiresConfirmation;
-  if (!estimate.sufficient) {
-    const short = estimate.tokens - estimate.available;
+  // A generated preview (video_gen without a start image) is a real image generation: it is
+  // charged like image_gen, and the number of open previews per user is capped.
+  const previewTokens = estimate.previewTokens;
+  if (previewTokens > 0) await assertPreviewSlots(app, ctx);
+  const required = estimate.tokens + previewTokens;
+  if (estimate.available < required) {
+    const short = required - estimate.available;
     throw new AppError('INSUFFICIENT_TOKENS', {
-      messageFa: `برای «${estimate.labelFa}» ${fa(estimate.tokens)} توکن لازم است ولی موجودی قابل‌استفادهٔ شما ${fa(Math.max(0, estimate.available))} توکن است. برای ادامه حداقل ${fa(short)} توکن از بخش «کیف پول» بخرید.`,
-      details: { required: estimate.tokens, available: Math.max(0, estimate.available), shortfall: short, op: prepared.type, topUp: { webPath: '/wallet', packagesEndpoint: '/v1/wallet/packages' } },
+      messageFa: `برای «${estimate.labelFa}» ${fa(required)} توکن لازم است ولی موجودی قابل‌استفادهٔ شما ${fa(Math.max(0, estimate.available))} توکن است. برای ادامه حداقل ${fa(short)} توکن از بخش «کیف پول» بخرید.`,
+      details: { required, available: Math.max(0, estimate.available), shortfall: short, op: prepared.type, ...(previewTokens ? { previewTokens } : {}), topUp: { webPath: '/wallet', packagesEndpoint: '/v1/wallet/packages' } },
     });
   }
   const wallet = await contextWallet(app, ctx);
@@ -306,10 +404,10 @@ export async function runOp<T extends AiJobType>(app: FastifyInstance, ctx: Owne
     input: prepared.input,
     ctx,
     projectId: prepared.projectId,
-    reserveTokens: needsConfirm ? 0 : estimate.tokens,
+    reserveTokens: needsConfirm ? previewTokens : estimate.tokens,
     priority: queuePriority(entitlements),
     wallet,
-    rowInputExtra: needsConfirm ? { estimatedTokens: estimate.tokens } : undefined,
+    rowInputExtra: needsConfirm ? { estimatedTokens: estimate.tokens, ...(previewTokens ? { previewTokens } : {}) } : undefined,
   });
   const event = prepared.type === 'transcribe' ? 'transcribe_requested' : 'ai_job_requested';
   await track(app.db, ctx.userId, event, { op: prepared.type, tokens: estimate.tokens, teamId: ctx.teamId, jobId: created.job.id }, { ts: app.now() }).catch((err: unknown) =>

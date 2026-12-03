@@ -23,6 +23,7 @@ import { Modal, useFeedback } from '@/components/ui/overlay';
 import { Alert, Badge, Button, Card, CardHeader, EmptyState, Field, Input, LinkButton, PageHeader, Select, Skeleton, StatCard, Tabs, Textarea, type BadgeTone } from '@/components/ui/primitives';
 import type { MarketplaceListing, MarketplaceStatus, PayoutStatus } from '@/lib/api/marketplace';
 import { isValidSheba } from '@/components/account/validators';
+import { StackTable } from '@/components/ui/stack-table';
 
 export { isValidSheba };
 
@@ -369,7 +370,7 @@ function Designer() {
         <CardHeader title="قالب‌های من" />
         {mine.data?.items.length ? (
           <TableWrap className="mt-3">
-            <table className="w-full">
+            <StackTable>
               <thead>
                 <tr>
                   <th className={thClass}>نام</th>
@@ -395,7 +396,7 @@ function Designer() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </StackTable>
           </TableWrap>
         ) : mine.data ? (
           <p className="mt-3 text-sm text-fg-muted">هنوز قالبی ثبت نکرده‌اید. قالب‌های مناسبتی و فروشگاهی بیشترین فروش را دارند.</p>

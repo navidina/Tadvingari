@@ -38,3 +38,17 @@ export {
   type PreviewDocument,
   type PreviewOptions,
 } from './preview';
+export {
+  BRAND_LOGO_CLIP_ID,
+  BRAND_LOGO_TRACK_ID,
+  brandFontFaces,
+  brandFontFamily,
+  brandFromKit,
+  builtinFontFamily,
+  LOGO_POSITION_XY,
+  LOGO_POSITIONS,
+  withLogoOverlay,
+  type BrandKitLike,
+  type LogoOverlay,
+  type LogoPosition,
+} from './brand';

@@ -1,4 +1,5 @@
 import type { FastifyRequest } from 'fastify';
+import type {} from '../types'; // FastifyRequest.user / .apiKey augmentation
 import { schema, type DbOrTx } from '@tadvingari/db';
 
 /*

@@ -69,10 +69,11 @@ WAU ۱۲٬۰۰۰، خروجی هفتگی ۴۰٬۰۰۰، نگهداشت هفته�
 
 ```sql
 -- gate: gate0_presale_intent
--- Waitlist entries that ticked "ready to pre-buy" on the landing form (stored in note/utm by the waitlist API).
+-- Waitlist entries that ticked «آماده‌ام پیش‌خرید کنم» on the landing form (waitlist_entries.presale,
+-- migration 0003; older rows that wrote it into note/utm are still counted).
 SELECT count(*) AS presale_intent
 FROM waitlist_entries w
-WHERE w.note ILIKE '%presale%' OR w.note LIKE '%پیش‌خرید%' OR (w.utm ? 'presale');
+WHERE w.presale OR w.note ILIKE '%presale%' OR w.note LIKE '%پیش‌خرید%' OR (w.utm ? 'presale');
 ```
 
 ```sql
@@ -194,6 +195,7 @@ SELECT
 | `asset_uploaded` | `kind`, `durationSec` | قیف فعال‌سازی |
 | `template_applied` | `templateId`, `kind` | محبوبیت قالب‌ها |
 | `export_started` / `export_completed` / `export_failed` | `jobId`, `quality`, `watermark` | قیف خروجی، سازگاری با جدول jobs |
+| `video_exported` | `jobId`, `projectId`, `quality`, `durationSec`, `viaApi` | رویداد ستارهٔ قطبی «ویدیوی خروجی» (همراه `export_completed` از worker) |
 | `ai_job_requested` / `ai_job_succeeded` / `ai_job_failed` | `jobId`, `op`, `tokens` | پذیرش AI |
 | `payment_succeeded` / `subscription_started` | `purpose`, `amountRial` | پرداخت |
 | `referral_signup` | `code`, `affiliate` (بولی) | برنامهٔ معرفی (`docs/product/growth-referral.md`) |

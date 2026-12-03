@@ -5,9 +5,27 @@
  */
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { mapDocHref, parseMarkdown, type MdBlock } from './markdown-parse';
+import { mapDocHref, parseMarkdown, splitPlaceholders, type MdBlock } from './markdown-parse';
 
 export { mapDocHref, parseMarkdown, type MdBlock };
+
+/** Plain text with the ‹…› blanks of draft documents kept visible and marked as such. */
+function textWithPlaceholders(text: string, key: string): ReactNode[] {
+  return splitPlaceholders(text).map((p, i) =>
+    p.placeholder ? (
+      <mark
+        key={`${key}-p${i}`}
+        data-placeholder=""
+        title="جای خالی پیش‌نویس؛ پیش از انتشار نهایی تکمیل می‌شود"
+        className="box-decoration-clone rounded border border-dashed border-accent-500 bg-accent-50 px-1 text-accent-900 dark:bg-accent-900/30 dark:text-accent-100"
+      >
+        {p.text}
+      </mark>
+    ) : (
+      p.text
+    ),
+  );
+}
 
 function inline(text: string, routes: Record<string, string>, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
@@ -16,9 +34,9 @@ function inline(text: string, routes: Record<string, string>, keyPrefix: string)
   let m: RegExpExecArray | null;
   let n = 0;
   while ((m = re.exec(text))) {
-    if (m.index > last) nodes.push(text.slice(last, m.index));
     const key = `${keyPrefix}-${n++}`;
-    if (m[2] !== undefined) nodes.push(<strong key={key}>{m[2]}</strong>);
+    if (m.index > last) nodes.push(...textWithPlaceholders(text.slice(last, m.index), `${key}-t`));
+    if (m[2] !== undefined) nodes.push(<strong key={key}>{textWithPlaceholders(m[2], key)}</strong>);
     else if (m[3] !== undefined)
       nodes.push(
         <code key={key} className="rounded bg-surface-muted px-1 py-0.5 text-[0.85em]" dir="ltr">
@@ -41,8 +59,14 @@ function inline(text: string, routes: Record<string, string>, keyPrefix: string)
     }
     last = m.index + m[0].length;
   }
-  if (last < text.length) nodes.push(text.slice(last));
+  if (last < text.length) nodes.push(...textWithPlaceholders(text.slice(last), `${keyPrefix}-end`));
   return nodes;
+}
+
+/** Header text without inline markup, for the stacked-card labels on phones. */
+function plainLabel(cell: string | undefined): string | undefined {
+  const t = (cell ?? '').replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();
+  return t || undefined;
 }
 
 export function Markdown({ source, routes = {} }: { source: string; routes?: Record<string, string> }) {
@@ -78,8 +102,8 @@ export function Markdown({ source, routes = {} }: { source: string; routes?: Rec
           }
           case 'table':
             return (
-              <div key={k} className="relative overflow-x-auto rounded-xl border border-border">
-                <table className="w-full min-w-[32rem] text-sm">
+              <div key={k} className="relative overflow-x-auto rounded-xl border border-border max-sm:rounded-none max-sm:border-0">
+                <table className="table-stack w-full min-w-[32rem] text-sm">
                   <thead className="bg-surface-muted">
                     <tr>
                       {b.header.map((c, j) => (
@@ -93,7 +117,7 @@ export function Markdown({ source, routes = {} }: { source: string; routes?: Rec
                     {b.rows.map((r, ri) => (
                       <tr key={ri} className="border-t border-border/70 align-top">
                         {r.map((c, j) => (
-                          <td key={j} className="px-3 py-2 leading-7">
+                          <td key={j} data-label={plainLabel(b.header[j])} className="px-3 py-2 leading-7">
                             {inline(c, routes, `${k}-${ri}-${j}`)}
                           </td>
                         ))}

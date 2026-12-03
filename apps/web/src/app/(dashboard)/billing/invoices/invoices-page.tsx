@@ -9,6 +9,7 @@ import { tdClass, thClass } from '@/components/ui/misc';
 import { Alert, Card, EmptyState, LinkButton, PageHeader, Skeleton } from '@/components/ui/primitives';
 import { cn } from '@/lib/cn';
 import { toPersianDigits } from '@tadvingari/shared';
+import { StackTable } from '@/components/ui/stack-table';
 
 export function InvoicesPage() {
   const apis = useApis();
@@ -30,8 +31,8 @@ export function InvoicesPage() {
         {res.loading && !res.data ? (
           <Skeleton className="m-5 h-40" />
         ) : res.data?.items.length ? (
-          <div className="relative overflow-x-auto">
-            <table className="w-full">
+          <div className="relative overflow-x-auto max-sm:px-3">
+            <StackTable>
               <thead>
                 <tr>
                   <th className={thClass}>شماره</th>
@@ -64,7 +65,7 @@ export function InvoicesPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </StackTable>
           </div>
         ) : (
           <EmptyState className="m-5" icon={<IconReceipt size={24} />} title="هنوز فاکتوری صادر نشده" body="پس از هر پرداخت موفق، فاکتور اینجا نمایش داده می‌شود." />

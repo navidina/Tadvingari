@@ -1,9 +1,9 @@
 import { groupWordsIntoSegments, heuristicHighlights, segmentsToWords, selectHighlights, type HighlightClip, type HighlightPromptInput } from '@tadvingari/ai';
 import { AppError, type CaptionSegment, type ProjectDoc } from '@tadvingari/shared';
 import { assetFile, loadAsset } from '../lib/assets';
-import { sumUsd, tokensFor } from '../lib/billing';
+import { assertReservationCovers, sumUsd, tokensFor } from '../lib/billing';
 import { motionClip, newDoc, track, videoClip, withTracks } from '../lib/doc';
-import { enqueueFollowUpRender } from '../lib/jobs';
+import { enqueueFollowUpRender, stableUuid } from '../lib/jobs';
 import { requireUserId, type JobOwner } from '../lib/owner';
 import { createProject, effectiveDuration } from '../lib/projects';
 import { captionLineChars, windowSegments, withCaptions } from '../lib/timeline';
@@ -74,11 +74,14 @@ export const processLongToShorts: JobProcessor<'long_to_shorts'> = async (ctx) =
     projectId: null,
     userId,
     progress: [3, 55],
+    beforeSpend: (seconds) => assertReservationCovers(ctx, 'long_to_shorts', { seconds }),
   });
   if (!transcript.segments.length) {
     throw new AppError('UNSUPPORTED_MEDIA', { messageFa: 'در این ویدیو گفتاری پیدا نشد؛ برای ساخت ریلز ویدیویی با صحبت لازم است.' });
   }
-  const durationSec = asset.durationSec ?? transcript.durationSec;
+  // Charged on the longer of the stored and the transcribed (decoded) length; the hold must cover it.
+  const durationSec = Math.max(asset.durationSec ?? 0, transcript.durationSec);
+  await assertReservationCovers(ctx, 'long_to_shorts', { seconds: durationSec });
 
   await ctx.progress(60, 'در حال انتخاب بهترین لحظه‌ها');
   const picked = await pickHighlights(
@@ -89,15 +92,25 @@ export const processLongToShorts: JobProcessor<'long_to_shorts'> = async (ctx) =
   );
   if (!picked.highlights.length) throw new AppError('UNSUPPORTED_MEDIA', { messageFa: 'لحظهٔ مناسبی برای ساخت ریلز پیدا نشد.' });
 
+  const tokensCharged = await tokensFor(runtime.db, 'long_to_shorts', { seconds: durationSec });
+  // From here on the job writes projects/renders the user keeps: it can no longer be canceled
+  // (and refunded), and ids derived from the job id make a retried attempt reuse what an earlier
+  // attempt already created instead of duplicating it.
+  await ctx.commit(68, 'در حال ساخت ریلزها');
   const shorts: { projectId: string; versionId: string; start: number; end: number; title: string; score: number; renderJobId?: string }[] = [];
   for (const [i, clip] of [...picked.highlights].sort((a, b) => a.start - b.start).entries()) {
-    ctx.signal.throwIfAborted();
     await ctx.progress(70 + Math.round((i / picked.highlights.length) * 25), 'در حال ساخت ریلزها');
     const doc = shortDoc(asset.id, clip, transcript.segments, { aspect: input.aspect, captionStyleId: input.captionStyleId ?? null });
-    const saved = await createProject(runtime.db, owner, { title: clip.title, doc, label: 'ریلز خودکار' });
+    const saved = await createProject(runtime.db, owner, { title: clip.title, doc, label: 'ریلز خودکار', id: stableUuid(`${ctx.jobId}:short:${i}`) });
     let renderJobId: string | undefined;
     if (input.autoRender) {
-      const r = await enqueueFollowUpRender(runtime, owner, { projectId: saved.projectId, versionId: saved.versionId, durationSec: effectiveDuration(saved.doc), parentJobId: ctx.jobId });
+      const r = await enqueueFollowUpRender(runtime, owner, {
+        projectId: saved.projectId,
+        versionId: saved.versionId,
+        durationSec: effectiveDuration(saved.doc),
+        parentJobId: ctx.jobId,
+        jobId: stableUuid(`${ctx.jobId}:short:${i}:render`),
+      });
       if (r.jobId) renderJobId = r.jobId;
       else ctx.log.info({ skipped: r.skipped }, 'auto render skipped');
     }
@@ -106,7 +119,7 @@ export const processLongToShorts: JobProcessor<'long_to_shorts'> = async (ctx) =
 
   return {
     output: { shorts },
-    tokensCharged: await tokensFor(runtime.db, 'long_to_shorts', { seconds: durationSec }),
+    tokensCharged,
     provider: picked.provider ?? transcript.provider ?? 'heuristic',
     providerCostUsd: sumUsd(transcript.costUsd, picked.costUsd),
   };

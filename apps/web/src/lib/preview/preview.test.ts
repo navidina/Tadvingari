@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { emptyProjectDoc, type ProjectDoc } from '@tadvingari/shared';
+import { getTemplate } from '@tadvingari/templates';
+import { createMotionClip, sequentialIds } from '@/lib/timeline';
 import { buildEditorPreview, missingAssetIds, previewAssetIds } from './build';
 import { HF_STATIC_BASE, HYPERFRAMES_VERSION } from './constants';
 import { captionAt, docToPreviewTime, isCutAt, previewToDocTime } from './time-map';
@@ -69,6 +71,37 @@ describe('buildEditorPreview', () => {
     expect(missingAssetIds(videoDoc(), { 'asset-1': { url: 'u', mime: 'video/mp4' } })).toEqual([]);
     const preview = buildEditorPreview(videoDoc(), { assets: {}, watermark: false });
     expect(preview.html).not.toContain('tv-watermark');
+  });
+});
+
+describe('buildEditorPreview with a brand kit', () => {
+  const kit = { colors: ['#ff0055'], fonts: { heading: { family: 'Sahel' }, body: null }, logoAssetId: 'logo-1', logoPosition: 'top-right' as const };
+  function titledDoc(): ProjectDoc {
+    const doc = videoDoc();
+    const clip = createMotionClip(getTemplate('motion.title')!.meta, 1, { newId: sequentialIds() });
+    return { ...doc, tracks: [...doc.tracks, { id: 'trk_t', kind: 'motion', clips: [clip] }] };
+  }
+  const assets = {
+    'asset-1': { url: 'http://api.local/v1/files/video', mime: 'video/mp4' },
+    'logo-1': { url: 'http://api.local/v1/files/logo.png', mime: 'image/png' },
+  };
+
+  it('shows the same logo overlay and brand fonts the render applies (WYSIWYG)', () => {
+    const plain = buildEditorPreview(titledDoc(), { assets, watermark: false });
+    expect(plain.html).not.toContain('http://api.local/v1/files/logo.png');
+    expect(plain.html).not.toContain('Sahel');
+
+    const branded = buildEditorPreview(titledDoc(), { assets, watermark: false, brandKit: kit });
+    expect(branded.html).toContain('http://api.local/v1/files/logo.png');
+    expect(branded.html).toContain('Sahel');
+  });
+
+  it('asks for the logo URL like any other preview asset', () => {
+    expect(previewAssetIds(videoDoc(), kit)).toEqual(['asset-1', 'logo-1']);
+    expect(missingAssetIds(videoDoc(), { 'asset-1': assets['asset-1'] }, kit)).toEqual(['logo-1']);
+    expect(missingAssetIds(videoDoc(), assets, kit)).toEqual([]);
+    // A kit without a logo needs nothing extra.
+    expect(previewAssetIds(videoDoc(), { ...kit, logoAssetId: null })).toEqual(['asset-1']);
   });
 });
 

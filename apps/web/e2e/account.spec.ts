@@ -114,6 +114,44 @@ test('OTP login, then buy a token package through the mock gateway', async ({ br
   await context.close();
 });
 
+test('canceling at the bank shows the Persian cancel state and charges nothing', async ({ browser }) => {
+  const s = stack!;
+  expect(userState).toBeTruthy();
+  for (const view of VIEWS) {
+    const context = await newContext(browser, s, view, userState!);
+    const page = await context.newPage();
+    await page.goto(`${s.webUrl}/wallet`);
+    const balance = page.getByTestId('wallet-balance');
+    await expect(balance).not.toHaveText('…');
+    const before = parseFaNumber((await balance.textContent()) ?? '');
+    await page.getByTestId('buy-starter').click();
+    await page.getByTestId('checkout-pay').click();
+    await page.waitForURL(/\/v1\/payments\/mock\/pay\?/);
+    await page.getByRole('link', { name: 'انصراف از پرداخت' }).click();
+    await page.waitForURL(/\/billing\/result\?.*status=canceled/);
+    const result = page.getByTestId('payment-result');
+    await expect(result).toHaveAttribute('data-status', 'canceled');
+    await expect(result.getByRole('heading', { level: 1 })).toHaveText('پرداخت لغو شد');
+    await expect(result.getByRole('link', { name: 'تلاش دوباره' })).toHaveAttribute('href', '/wallet');
+    await expect(page.getByTestId('result-balance')).toHaveCount(0);
+    await expectNoHorizontalOverflow(page, `payment cancel at ${view}`);
+    await shot(page, 'payment-canceled', view);
+    await page.goto(`${s.webUrl}/wallet`);
+    await expect.poll(async () => parseFaNumber((await page.getByTestId('wallet-balance').textContent()) ?? '')).toBe(before);
+    await context.close();
+  }
+
+  // A callback the API could not verify lands on the error state with a reason.
+  const context = await newContext(browser, s, 'mobile', userState!);
+  const page = await context.newPage();
+  await page.goto(`${s.apiUrl}/v1/payments/callback?Status=OK`);
+  await page.waitForURL(/\/billing\/result\?.*status=error/);
+  await expect(page.getByTestId('payment-result')).toHaveAttribute('data-status', 'error');
+  await expect(page.getByTestId('result-detail')).toHaveText('پاسخ درگاه ناقص بود.');
+  await shot(page, 'payment-error', 'mobile');
+  await context.close();
+});
+
 test('admin edits the token price with a live Rial preview', async ({ browser }) => {
   const s = stack!;
   const context = await newContext(browser, s, 'desktop');

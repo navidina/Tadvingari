@@ -20,12 +20,14 @@ import { listTemplates } from '@tadvingari/templates';
 import { useTimelineHistory } from '@/components/timeline';
 import { useAuth } from '@/lib/auth-context';
 import { isApiError } from '@/lib/api';
-import { missingAssetIds, previewAssetIds, type PreviewAssetMap } from '@/lib/preview';
+import { missingAssetIds, previewAssetIds, type PreviewAssetMap, type PreviewBrandKit } from '@/lib/preview';
 import { createPlaybackStore, type PlaybackStore } from '@/components/preview/playback-store';
-import { createEditorApi, type AssetUrlInfo, type EditorApi, type JobView, type ProjectDetail, type WalletSummary } from './api';
+import { createEditorApi, toPreviewBrandKit, type AssetUrlInfo, type EditorApi, type JobView, type ProjectDetail, type WalletSummary } from './api';
 import { AutosaveController, FlushError, type AutosaveState } from './autosave';
-import { snapshotFromJob, watchJob, type JobSnapshot } from './jobs';
+import { browserDraftStorage, clearLocalDraft, saveLocalDraft, takeLocalDraft } from './draft';
+import { listResumableJobs, snapshotFromJob, watchJob, type JobSnapshot } from './jobs';
 import { mergeServerChange, PROJECT_MUTATING_OPS } from './merge';
+import { editorPlan } from './plan';
 import { useToast } from './ui';
 
 export interface TrackedJob extends JobSnapshot {
@@ -44,9 +46,12 @@ export interface EditorContextValue {
   project: ProjectDto;
   teamId: string | null;
   canEdit: boolean;
+  /** Plan of the project's workspace (the team's plan for team projects) — what export applies. */
   plan: PlanId;
   /** Free plan: preview shows the export watermark. */
   watermark: boolean;
+  /** Brand kit of the document (`doc.brandKitId`), applied to the preview like the export. */
+  brandKit: PreviewBrandKit | null;
 
   doc: ProjectDoc;
   apply(doc: ProjectDoc, labelFa: string, options?: ChangeOptions): void;
@@ -122,7 +127,7 @@ export function useProjectLoader(api: EditorApi, projectId: string, enabled: boo
 }
 
 export function EditorProvider({ detail, api, children }: { detail: ProjectDetail; api: EditorApi; children: ReactNode }) {
-  const { user } = useAuth();
+  const { user, teams } = useAuth();
   const toast = useToast();
   const history = useTimelineHistory(detail.doc);
   const { doc } = history;
@@ -130,7 +135,7 @@ export function EditorProvider({ detail, api, children }: { detail: ProjectDetai
   docRef.current = doc;
   const [project, setProject] = useState<ProjectDto>(detail.project);
   const teamId = project.teamId;
-  const plan: PlanId = user?.plan ?? 'free';
+  const plan: PlanId = editorPlan(user, teams, teamId);
   const canEdit = detail.permissions.canEdit;
 
   // ---------------------------------------------------------------- autosave
@@ -140,7 +145,11 @@ export function EditorProvider({ detail, api, children }: { detail: ProjectDetai
       new AutosaveController({
         doc: detail.doc,
         baseVersionId: detail.version?.id ?? null,
-        onState: setSave,
+        onState: (state) => {
+          setSave(state);
+          // Saved on the server: a local copy kept for a lost session is no longer needed.
+          if (state.status === 'saved') clearLocalDraft(browserDraftStorage(), detail.project.id);
+        },
         save: async (d, base) => {
           const res = await api.saveDoc(detail.project.id, { doc: d, baseVersionId: base });
           setProject(res.project);
@@ -153,16 +162,37 @@ export function EditorProvider({ detail, api, children }: { detail: ProjectDetai
   useEffect(() => {
     if (canEdit) autosave.update(doc);
   }, [autosave, doc, canEdit]);
+  const keepDraft = useCallback(() => {
+    if (!autosave.isDirty) return;
+    saveLocalDraft(browserDraftStorage(), { projectId: detail.project.id, baseVersionId: autosave.baseVersionId, doc: docRef.current, savedAt: Date.now() });
+  }, [autosave, detail.project.id]);
   useEffect(() => {
     const onUnload = (e: BeforeUnloadEvent) => {
       if (autosave.isDirty) {
+        keepDraft();
         void autosave.flush().catch(() => undefined);
         e.preventDefault();
       }
     };
     window.addEventListener('beforeunload', onUnload);
     return () => window.removeEventListener('beforeunload', onUnload);
-  }, [autosave]);
+  }, [autosave, keepDraft]);
+  // The session ended (refresh token revoked/expired): autosave cannot reach the server any more and
+  // the auth guard is about to swap in the login page — keep the unsaved edits locally first.
+  useEffect(() => api.client.onSessionExpired(keepDraft), [api, keepDraft]);
+  // Reopening the project after that: restore the edits on top of the version they were made on.
+  useEffect(() => {
+    if (!canEdit) return;
+    const found = takeLocalDraft(browserDraftStorage(), detail.project.id, detail.version?.id ?? null);
+    if (found.kind === 'restore') {
+      history.apply(found.draft.doc, 'بازیابی تغییرات ذخیره‌نشده');
+      toast.show('تغییرات ذخیره‌نشدهٔ قبلی شما بازیابی شد.', 'info');
+    } else if (found.kind === 'stale') {
+      toast.show('تغییرات ذخیره‌نشدهٔ قبلی بازیابی نشد، چون نسخهٔ جدیدتری از این پروژه ذخیره شده است.', 'error');
+    }
+    // Once per loaded project.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail]);
 
   const flush = useCallback(() => autosave.flush(), [autosave]);
   const adoptServerDoc = useCallback(
@@ -203,15 +233,23 @@ export function EditorProvider({ detail, api, children }: { detail: ProjectDetai
   const [library, setLibrary] = useState<AssetDto[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(true);
 
+  // Ids the server returned no playable URL for (deleted, not accessible): not asked again until
+  // the periodic refresh, otherwise every state update would re-request them in a loop.
+  const unresolved = useRef(new Set<string>());
   const resolveUrls = useCallback(
     async (ids: string[], force = false) => {
-      const todo = ids.filter((id) => (force || !assetUrlsRef.current[id]?.url) && !pendingIds.current.has(id));
+      const todo = ids.filter((id) => (force || (!assetUrlsRef.current[id]?.url && !unresolved.current.has(id))) && !pendingIds.current.has(id));
       if (!todo.length) return;
       todo.forEach((id) => pendingIds.current.add(id));
       try {
         for (let i = 0; i < todo.length; i += 200) {
-          const { assets } = await api.assetUrls(todo.slice(i, i + 200));
-          setAssetUrls((m) => ({ ...m, ...assets }));
+          const chunk = todo.slice(i, i + 200);
+          const { assets } = await api.assetUrls(chunk);
+          for (const id of chunk) {
+            if (assets[id]?.url) unresolved.current.delete(id);
+            else unresolved.current.add(id);
+          }
+          if (Object.keys(assets).length) setAssetUrls((m) => ({ ...m, ...assets }));
         }
       } catch {
         // retried on the next document change / refresh tick
@@ -222,14 +260,35 @@ export function EditorProvider({ detail, api, children }: { detail: ProjectDetai
     [api],
   );
 
+  // ---------------------------------------------------------------- brand kit
+  const brandKitId = doc.brandKitId ?? null;
+  const [brandKit, setBrandKit] = useState<PreviewBrandKit | null>(null);
+  const brandKitRef = useRef(brandKit);
+  brandKitRef.current = brandKit;
   useEffect(() => {
-    const missing = missingAssetIds(doc, assetUrls);
+    if (!brandKitId) {
+      setBrandKit(null);
+      return;
+    }
+    let alive = true;
+    api.getBrandKit(brandKitId).then(
+      (res) => alive && setBrandKit(toPreviewBrandKit(res.brandKit, teamId)),
+      // Deleted or not accessible: the render ignores such a kit too.
+      () => alive && setBrandKit(null),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, brandKitId, teamId]);
+
+  useEffect(() => {
+    const missing = missingAssetIds(doc, assetUrls, brandKit);
     if (missing.length) void resolveUrls(missing);
-  }, [doc, assetUrls, resolveUrls]);
+  }, [doc, assetUrls, brandKit, resolveUrls]);
 
   // Signed URLs expire (SIGNED_URL_TTL_SEC); refresh the ones in use well before that.
   useEffect(() => {
-    const t = setInterval(() => void resolveUrls(previewAssetIds(docRef.current), true), 30 * 60_000);
+    const t = setInterval(() => void resolveUrls(previewAssetIds(docRef.current, brandKitRef.current), true), 30 * 60_000);
     return () => clearInterval(t);
   }, [resolveUrls]);
 
@@ -346,17 +405,11 @@ export function EditorProvider({ detail, api, children }: { detail: ProjectDetai
   // Resume jobs of this project that are still running (page reload during a transcription).
   useEffect(() => {
     let alive = true;
-    void (async () => {
-      for (const status of ['running', 'queued', 'awaiting_confirmation'] as const) {
-        try {
-          const res = await api.listJobs({ projectId: project.id, status });
-          if (!alive) return;
-          for (const job of res.items) trackJob(job, job.tokensReserved);
-        } catch {
-          // non-critical
-        }
-      }
-    })();
+    // In the project's workspace: team jobs are listed only with the team context.
+    void listResumableJobs(api, project.id, teamId).then((items) => {
+      if (!alive) return;
+      for (const job of items) trackJob(job, job.tokensReserved);
+    });
     return () => {
       alive = false;
     };
@@ -385,6 +438,7 @@ export function EditorProvider({ detail, api, children }: { detail: ProjectDetai
       canEdit,
       plan,
       watermark: plan === 'free',
+      brandKit,
       doc,
       apply,
       undo: history.undo,
@@ -415,7 +469,7 @@ export function EditorProvider({ detail, api, children }: { detail: ProjectDetai
       selection,
       setSelection: (ids) => setSelection(ids),
     }),
-    [api, project, teamId, canEdit, plan, doc, apply, history, save, flush, resolveConflict, autosave, adoptServerDoc, renameProject, assetUrls, library, libraryLoading, refreshLibrary, addAssets, templates, wallet, refreshWallet, jobs, trackJob, clearJob, playback, selection],
+    [api, project, teamId, canEdit, plan, brandKit, doc, apply, history, save, flush, resolveConflict, autosave, adoptServerDoc, renameProject, assetUrls, library, libraryLoading, refreshLibrary, addAssets, templates, wallet, refreshWallet, jobs, trackJob, clearJob, playback, selection],
   );
 
   return <EditorContext.Provider value={value}>{children}</EditorContext.Provider>;

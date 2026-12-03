@@ -14,6 +14,7 @@ import {
   createHarness,
   createJob,
   createUser,
+  fakeJob,
   HAS_BROWSER,
   makeVideo,
   reservationRow,
@@ -22,6 +23,7 @@ import {
   type Harness,
   type TestUser,
 } from './helpers';
+import { runJob, type WorkerRuntimeWithBilling } from '../src/index';
 
 let h: Harness;
 let user: TestUser;
@@ -129,6 +131,18 @@ describe('text_to_video', () => {
     expect((await balanceOf(h, user.walletId)).available).toBe(before.available);
   });
 
+  it('blocks product links on private hosts without ALLOW_PRIVATE_FETCH (even outside production)', async () => {
+    const before = await balanceOf(h, user.walletId);
+    const job = await createJob(h, user, 'text_to_video', { productUrl: `${baseUrl}/product`, aspect: '9:16' });
+    const strict = Object.assign(Object.create(h.runtime) as WorkerRuntimeWithBilling, { env: { ...h.env, NODE_ENV: 'development', ALLOW_PRIVATE_FETCH: false } });
+    await runJob(strict, fakeJob(job.payload, 3)).catch(() => undefined);
+    const [row] = await h.tdb.db.select().from(schema.jobs).where(eq(schema.jobs.id, job.payload.jobId));
+    expect(row!.status).toBe('failed');
+    expect(row!.error).toMatchObject({ code: 'BAD_REQUEST', details: { reason: 'blocked' } });
+    expect((await reservationRow(h, job.reservationId!)).status).toBe('released');
+    expect((await balanceOf(h, user.walletId)).available).toBe(before.available);
+  });
+
   it('enqueues a follow-up render when autoRender is set', async () => {
     const job = await createJob(h, user, 'text_to_video', { prompt: 'معرفی کوتاه کافه‌ای دنج در مرکز شهر با قهوهٔ تازه', aspect: '1:1', targetDurationSec: 8, autoRender: true });
     const res = await run(h, job.payload);
@@ -173,6 +187,31 @@ describe('long_to_shorts', () => {
     expect(t).toBeTruthy();
     expect(res.row.tokensCharged).toBe(2);
   });
+
+  it('a retried attempt reuses the shorts and renders of the earlier attempt (no duplicates)', async () => {
+    const u = await createUser(h, { tokens: 50 });
+    const silences: [number, number][] = [];
+    for (let t = 4; t < 40; t += 5) silences.push([t, t + 0.8]);
+    const asset = await uploadAsset(h, u, await makeVideo(h, 'talk-retry', 40, silences), 'video', 'video/mp4');
+    const job = await createJob(h, u, 'long_to_shorts', { assetId: asset.id, count: 2, targetDurationSec: 12, aspect: '9:16', autoRender: true }, { estimate: { seconds: 40 } });
+    const first = await run(h, job.payload);
+    expect(first.row.status).toBe('succeeded');
+    const countOwned = async () => ({
+      projects: (await h.tdb.db.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.userId, u.id))).length,
+      renders: (await h.tdb.db.select({ id: schema.jobs.id }).from(schema.jobs).where(eq(schema.jobs.userId, u.id))).filter(Boolean).length,
+      usage: (await h.tdb.db.select().from(schema.renderUsage).where(eq(schema.renderUsage.userId, u.id)))[0]?.secondsUsed ?? 0,
+    });
+    const before = await countOwned();
+    expect(before.projects).toBeGreaterThan(0);
+    // The process died after the shorts were written but before the job was marked done:
+    // BullMQ delivers the same job again.
+    await h.tdb.db.update(schema.jobs).set({ status: 'running', output: null }).where(eq(schema.jobs.id, job.payload.jobId));
+    const second = await run(h, job.payload);
+    expect(second.row.status).toBe('succeeded');
+    expect(await countOwned()).toEqual(before);
+    const ids = (r: typeof first) => (r.row.output as { shorts: { projectId: string; renderJobId?: string }[] }).shorts.map((s) => [s.projectId, s.renderJobId]);
+    expect(ids(second)).toEqual(ids(first));
+  });
 });
 
 describe('image_gen / bg_remove', () => {
@@ -208,12 +247,21 @@ describe('image_gen / bg_remove', () => {
 
 describe('video_gen', () => {
   it('previews first, then generates a real clip after confirmation', async () => {
-    const first = await createJob(h, user, 'video_gen', { prompt: 'موج‌های دریا در غروب', aspect: '9:16', durationSec: 5, confirmed: false }, { reserved: 0 });
+    // The API holds one image_gen worth of tokens for a generated preview.
+    const beforePreview = await balanceOf(h, user.walletId);
+    const first = await createJob(h, user, 'video_gen', { prompt: 'موج‌های دریا در غروب', aspect: '9:16', durationSec: 5, confirmed: false }, { reserved: 4 });
     const preview = await run(h, first.payload);
     expect(preview.outcome).toBe('awaiting_confirmation');
     expect(preview.row.status).toBe('awaiting_confirmation');
     const pout = preview.row.output as { previewAssetId: string };
     expect((await assetRow(h, pout.previewAssetId)).kind).toBe('image');
+    // The generated preview is a real image generation: charged like image_gen, not free.
+    expect(preview.row.tokensCharged).toBe(4);
+    expect(preview.row.reservationId).toBeNull();
+    expect((await reservationRow(h, first.reservationId!)).status).toBe('settled');
+    const afterPreview = await balanceOf(h, user.walletId);
+    expect(afterPreview.balance).toBe(beforePreview.balance - 4);
+    expect(afterPreview.reserved).toBe(beforePreview.reserved);
 
     const before = await balanceOf(h, user.walletId);
     const confirmed = await createJob(h, user, 'video_gen', { prompt: 'موج‌های دریا در غروب', aspect: '9:16', durationSec: 5, confirmed: true }, { estimate: { seconds: 5 } });

@@ -5,19 +5,20 @@
  * handles 402 with a top-up CTA, and follows the job live (SSE). Video generation renders a free
  * preview first and only charges after the user confirms it.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatTokens, LANGUAGE_LABELS_FA, toPersianDigits, type AssetDto, type Language } from '@tadvingari/shared';
 import { isApiError } from '@/lib/api';
 import { createClipFromAsset } from '@/lib/timeline';
 import { cn } from '@/lib/cn';
 import { mainMediaClip } from '@/components/captions/TranscribeCard';
 import { AiActionBar, JobProgress } from '../AiActionBar';
-import type { AssetUrlInfo } from '../api';
+import type { AssetUrlInfo, VoiceOption } from '../api';
 import { addClip, timelineContext } from '../doc-actions';
 import { useEditor, type TrackedJob } from '../editor-context';
 import { IconCaptions, IconChevronDown, IconMedia, IconSparkles, IconText, IconVolume, IconWand } from '../icons';
 import { Button, inputClass, Segmented, useToast } from '../ui';
 import { useAiOp } from '../use-ai-op';
+import { loadVoices, pickVoice, voiceLabel } from '../voices';
 
 type ToolId = 'tts' | 'director' | 'translate' | 'bg_remove' | 'image_gen' | 'cover' | 'video_gen';
 
@@ -28,7 +29,7 @@ const TOOLS: { id: ToolId; titleFa: string; descFa: string; icon: ReactNode }[] 
   { id: 'bg_remove', titleFa: 'حذف پس‌زمینهٔ تصویر', descFa: 'برای عکس محصول و لوگو.', icon: <IconMedia size={20} /> },
   { id: 'image_gen', titleFa: 'ساخت تصویر', descFa: 'از روی توضیح متنی تصویر بسازید.', icon: <IconSparkles size={20} /> },
   { id: 'cover', titleFa: 'ساخت کاور', descFa: 'کاور جذاب برای پست و آپارات.', icon: <IconText size={20} /> },
-  { id: 'video_gen', titleFa: 'ساخت ویدیو با هوش مصنوعی', descFa: 'ابتدا پیش‌نمایش رایگان، سپس تأیید و ساخت.', icon: <IconSparkles size={20} /> },
+  { id: 'video_gen', titleFa: 'ساخت ویدیو با هوش مصنوعی', descFa: 'ابتدا یک پیش‌نمایش، سپس تأیید و ساخت.', icon: <IconSparkles size={20} /> },
 ];
 
 export function AiPanel() {
@@ -86,6 +87,69 @@ function Field({ label, children, hint }: { label: string; children: ReactNode; 
       {children}
       {hint ? <span className="text-[11px] font-normal leading-5">{hint}</span> : null}
     </label>
+  );
+}
+
+/**
+ * Voice selector fed by `GET /v1/ai/voices?language=`. Picks the provider default when the
+ * language changes; when the list cannot be loaded the request goes without a voice and the
+ * provider uses its default.
+ */
+function VoicePicker({ language, value, onChange, testId }: { language: Language; value: string | null; onChange(voice: string | null): void; testId: string }) {
+  const { api } = useEditor();
+  const [state, setState] = useState<{ language: Language; voices: VoiceOption[] | null; failed: boolean }>({ language, voices: null, failed: false });
+  const latest = useRef({ value, onChange });
+  latest.current = { value, onChange };
+  useEffect(() => {
+    let alive = true;
+    setState({ language, voices: null, failed: false });
+    loadVoices(api, language).then(
+      (voices) => {
+        if (!alive) return;
+        setState({ language, voices, failed: false });
+        const next = pickVoice(voices, latest.current.value);
+        if (next !== latest.current.value) latest.current.onChange(next);
+      },
+      () => {
+        if (!alive) return;
+        setState({ language, voices: [], failed: true });
+        if (latest.current.value !== null) latest.current.onChange(null);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, language]);
+
+  const voices = state.language === language ? state.voices : null;
+  if (voices && voices.length === 0) {
+    return (
+      <p className="text-[11px] leading-5 text-fg-muted" data-testid={`${testId}-voice-fallback`}>
+        {state.failed ? 'فهرست صداها در دسترس نیست؛ صدای پیش‌فرض استفاده می‌شود.' : 'برای این زبان صدای دیگری نیست؛ صدای پیش‌فرض استفاده می‌شود.'}
+      </p>
+    );
+  }
+  return (
+    <Field label="صدای گوینده">
+      <select
+        className={inputClass}
+        value={voices ? (value ?? '') : ''}
+        disabled={!voices}
+        onChange={(e) => onChange(e.target.value || null)}
+        data-testid={`${testId}-voice`}
+        aria-busy={!voices}
+      >
+        {voices ? (
+          voices.map((v) => (
+            <option key={v.id} value={v.id}>
+              {voiceLabel(v)}
+            </option>
+          ))
+        ) : (
+          <option value="">در حال بارگذاری صداها…</option>
+        )}
+      </select>
+    </Field>
   );
 }
 
@@ -157,8 +221,9 @@ function TtsTool() {
   const [text, setText] = useState('');
   const [language, setLanguage] = useState<Language>('fa');
   const [speed, setSpeed] = useState(1);
-  const body = useMemo(() => (text.trim() ? { text: text.trim(), language, speed, projectId: project.id } : null), [text, language, speed, project.id]);
-  const op = useAiOp('tts', body, `${text}:${language}:${speed}`, { flushFirst: true, estimateDelayMs: 400 });
+  const [voice, setVoice] = useState<string | null>(null);
+  const body = useMemo(() => (text.trim() ? { text: text.trim(), language, speed, projectId: project.id, ...(voice ? { voice } : {}) } : null), [text, language, speed, project.id, voice]);
+  const op = useAiOp('tts', body, `${text}:${language}:${speed}:${voice ?? ''}`, { flushFirst: true, estimateDelayMs: 400 });
   return (
     <div className="flex flex-col gap-3">
       <Field label="متن گفتار" hint={`${toPersianDigits(text.length)} نویسه`}>
@@ -177,6 +242,7 @@ function TtsTool() {
           <span className="w-8 tabular-nums">{toPersianDigits(speed.toFixed(2))}×</span>
         </label>
       </div>
+      <VoicePicker language={language} value={voice} onChange={setVoice} testId="tts" />
       <AiActionBar state={op} labelFa="صداگذاری" runLabel="ساخت صدا و افزودن به پروژه" disabledReason={text.trim() ? null : 'ابتدا متن را بنویسید'} testId="tts" success={() => <span>صدا روی یک لایهٔ صوتی جدید اضافه شد.</span>} />
     </div>
   );
@@ -206,12 +272,16 @@ function TranslateTool() {
   const { doc, project } = useEditor();
   const [mode, setMode] = useState<'translate' | 'dub'>('translate');
   const [target, setTarget] = useState<Language>('en');
+  const [voice, setVoice] = useState<string | null>(null);
   const hasCaptions = !!doc.captions?.segments.length;
   const media = mainMediaClip(doc);
   const translateBody = useMemo(() => (mode === 'translate' && hasCaptions ? { projectId: project.id, sourceLanguage: 'fa', targetLanguage: target, applyToProject: true } : null), [mode, hasCaptions, project.id, target]);
-  const dubBody = useMemo(() => (mode === 'dub' && media ? { assetId: media.assetId, projectId: project.id, sourceLanguage: 'fa', targetLanguage: target } : null), [mode, media, project.id, target]);
+  const dubBody = useMemo(
+    () => (mode === 'dub' && media ? { assetId: media.assetId, projectId: project.id, sourceLanguage: 'fa', targetLanguage: target, ...(voice ? { voice } : {}) } : null),
+    [mode, media, project.id, target, voice],
+  );
   const translate = useAiOp('translate', translateBody, `${mode}:${target}:${hasCaptions}`, { flushFirst: true });
-  const dub = useAiOp('dub', dubBody, `${mode}:${target}:${media?.assetId ?? ''}`, { flushFirst: true });
+  const dub = useAiOp('dub', dubBody, `${mode}:${target}:${media?.assetId ?? ''}:${voice ?? ''}`, { flushFirst: true });
   return (
     <div className="flex flex-col gap-3">
       <Segmented<'translate' | 'dub'>
@@ -231,7 +301,10 @@ function TranslateTool() {
       {mode === 'translate' ? (
         <AiActionBar state={translate} labelFa="ترجمهٔ زیرنویس" runLabel="ترجمه کن" disabledReason={hasCaptions ? null : 'ابتدا زیرنویس بسازید'} testId="translate" success={() => <span>زیرنویس ترجمه‌شده جایگزین شد؛ با «واگرد» برمی‌گردد.</span>} />
       ) : (
-        <AiActionBar state={dub} labelFa="دوبله" runLabel="دوبله کن" disabledReason={media ? null : 'ابتدا ویدیو اضافه کنید'} testId="dub" success={() => <span>صدای دوبله روی لایهٔ صوتی جدید اضافه شد.</span>} />
+        <>
+          <VoicePicker language={target} value={voice} onChange={setVoice} testId="dub" />
+          <AiActionBar state={dub} labelFa="دوبله" runLabel="دوبله کن" disabledReason={media ? null : 'ابتدا ویدیو اضافه کنید'} testId="dub" success={() => <span>صدای دوبله روی لایهٔ صوتی جدید اضافه شد.</span>} />
+        </>
       )}
     </div>
   );
@@ -411,7 +484,7 @@ function VideoGenTool() {
         <AiActionBar
           state={op}
           labelFa="ساخت ویدیو"
-          runLabel="ساخت پیش‌نمایش رایگان"
+          runLabel={op.estimate?.previewTokens ? `ساخت پیش‌نمایش (${formatTokens(op.estimate.previewTokens)})` : 'ساخت پیش‌نمایش رایگان'}
           disabledReason={body ? null : 'توضیح ویدیو را بنویسید'}
           testId="video-gen"
           success={(j) => <ResultAssets ids={[outputOf<{ assetId?: string }>(j).assetId ?? ''].filter(Boolean)} />}

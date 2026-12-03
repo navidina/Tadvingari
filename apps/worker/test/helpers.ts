@@ -42,6 +42,8 @@ export async function createHarness(name: string, envOverrides: Record<string, s
     HYPERFRAMES_BROWSER_PATH: BROWSER,
     RENDER_WORKDIR: path.join(dir, 'renders'),
     RENDER_TIMEOUT_SEC: '600',
+    // Fixture servers (product pages, webhooks) listen on 127.0.0.1.
+    ALLOW_PRIVATE_FETCH: 'true',
     ...envOverrides,
   });
   const redis = createRedis(env.REDIS_URL);

@@ -7,9 +7,11 @@ import { validate } from '../../lib/validate';
 import { ACCOUNT_DELETION_GRACE_DAYS, cancelAccountDeletion, requestAccountDeletion } from '../../services/account-deletion';
 import { listUserTeams, requireActiveUser, userToDto } from '../../services/accounts';
 import { writeAudit } from '../../services/audit';
+import { getCaptionDataConsent, setCaptionDataConsent } from '../../services/caption-corrections';
 import { usageSummary } from '../../services/usage';
 
 const deletionBodySchema = z.object({ reason: z.string().trim().max(1000).optional() });
+const dataConsentBodySchema = z.object({ captionCorrections: z.boolean() }).strict();
 
 /** GET /v1/users/me — MeResponse plus profile extras (legal info, pending deletion). */
 export type MeResponseExtended = MeResponse & { legalInfo: InvoiceBuyer | null; deletionRequestedAt: string | null; deletionScheduledFor: string | null };
@@ -75,6 +77,36 @@ const usersRoutes: FastifyPluginAsync = async (app) => {
   app.delete('/me/legal', { preHandler: app.requireUser }, async (req): Promise<OkResponse> => {
     await app.db.update(schema.users).set({ legalInfo: null }).where(eq(schema.users.id, req.user!.id));
     return { ok: true };
+  });
+
+  /**
+   * Opt-in data donation (privacy policy §3.4): keep this user's caption corrections of personal
+   * projects as speech-to-text training samples. Revoking erases the stored corrections.
+   */
+  app.get('/me/data-consent', { preHandler: app.requireUser }, async (req) => {
+    await requireActiveUser(app.db, req.user!.id);
+    return getCaptionDataConsent(app.db, req.user!.id);
+  });
+
+  app.put('/me/data-consent', { preHandler: app.requireUser }, async (req) => {
+    const { body } = validate(req, { body: dataConsentBodySchema });
+    await requireActiveUser(app.db, req.user!.id);
+    const r = await setCaptionDataConsent(app.db, req.user!.id, body.captionCorrections, app.now());
+    await writeAudit(app.db, {
+      actorType: 'user',
+      actorId: req.user!.id,
+      action: body.captionCorrections ? 'user.caption_data_consent_granted' : 'user.caption_data_consent_revoked',
+      targetType: 'user',
+      targetId: req.user!.id,
+      meta: body.captionCorrections ? {} : { erasedTranscripts: r.erasedTranscripts },
+      ip: req.ip,
+    });
+    return {
+      ...r,
+      messageFa: body.captionCorrections
+        ? 'سپاس! اصلاح‌های زیرنویس پروژه‌های شخصی شما برای بهبود دقت زیرنویس فارسی نگه‌داری می‌شود.'
+        : 'رضایت لغو شد و اصلاح‌های ذخیره‌شده حذف شدند.',
+    };
   });
 
   /** Render minutes / tokens / jobs this Jalali month. Team usage with `X-Team-Id`. */

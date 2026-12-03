@@ -13,7 +13,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import type { CaptionSegment, ProjectDoc } from '@tadvingari/shared';
+import type { CaptionCorrection, CaptionSegment, ProjectDoc } from '@tadvingari/shared';
 import { createdAt, pk, tstz, updatedAt } from './_common';
 import {
   aspectEnum,
@@ -124,10 +124,18 @@ export const transcripts = pgTable(
     avgConfidence: real('avg_confidence'),
     /** True when the user edited and consented to use corrections for model improvement. */
     correctionConsent: boolean('correction_consent').notNull().default(false),
+    /** User corrections of this transcript (media time), kept only while `correctionConsent`. */
+    corrections: jsonb('corrections').$type<CaptionCorrection[]>(),
+    correctedWords: integer('corrected_words').notNull().default(0),
+    correctedAt: tstz('corrected_at'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [index('transcripts_asset_idx').on(t.assetId), index('transcripts_project_idx').on(t.projectId)],
+  (t) => [
+    index('transcripts_asset_idx').on(t.assetId),
+    index('transcripts_project_idx').on(t.projectId),
+    index('transcripts_corrected_idx').on(t.correctedAt).where(sql`${t.correctionConsent}`),
+  ],
 );
 
 /** Royalty-free music & sound effects library. */

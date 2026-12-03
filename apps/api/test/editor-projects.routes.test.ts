@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { consumeRenderQuota, getRenderQuota } from '@tadvingari/billing';
 import { eq, schema } from '@tadvingari/db';
 import { PRIORITY } from '@tadvingari/queue';
 import type { ProjectDoc } from '@tadvingari/shared';
@@ -228,6 +229,19 @@ describe('export', () => {
     expect(res!.status).toBe('released');
   });
 
+  it('export quote and project duration subtract silence-cut ranges', async () => {
+    const { project, doc, version } = await createFromAsset(user, assetId);
+    const total = doc.duration;
+    const cut = { ...doc, cuts: [{ start: 0.5, end: 1.5 }] };
+    const saved = await t.app.inject({ method: 'PUT', url: `/v1/projects/${project.id}/doc`, headers: user.headers, payload: { doc: cut, baseVersionId: version.id } });
+    expect(saved.statusCode).toBe(200);
+    const est = await t.app.inject({ method: 'GET', url: `/v1/projects/${project.id}/export/estimate?quality=720p`, headers: user.headers });
+    expect(est.statusCode).toBe(200);
+    expect(est.json().durationSec).toBeCloseTo(total - 1, 2);
+    const detail = await t.app.inject({ method: 'GET', url: `/v1/projects/${project.id}`, headers: user.headers });
+    expect(detail.json().project.durationSec).toBeCloseTo(total - 1, 2);
+  });
+
   it('pro 1080p is included, without watermark and with high priority', async () => {
     const pro = await t.createUser();
     await setUserPlan(t.db, pro.id, 'pro');
@@ -239,6 +253,51 @@ describe('export', () => {
     const qjob = await t.queueJob('render', res.json().job.id);
     expect(qjob!.opts.priority).toBe(PRIORITY.high);
   }, 30_000);
+
+  it('concurrent exports cannot overshoot the monthly render quota; cancel gives the seconds back', async () => {
+    const u = await t.createUser();
+    const id = await uploadVideo(u);
+    const { project, doc } = await createFromAsset(u, id);
+    const q0 = await getRenderQuota(t.db, u.id);
+    // Leave room for exactly one render of this project.
+    await consumeRenderQuota(t.db, { userId: u.id, seconds: q0.limitSec - Math.ceil(doc.duration) - 1 });
+    const used = (await getRenderQuota(t.db, u.id)).usedSec;
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () => t.app.inject({ method: 'POST', url: `/v1/projects/${project.id}/export`, headers: u.headers, payload: { quality: '720p' } })),
+    );
+    const accepted = results.filter((r) => r.statusCode === 202);
+    expect(accepted).toHaveLength(1);
+    expect(results.filter((r) => r.statusCode === 402).every((r) => r.json().error.code === 'QUOTA_EXCEEDED')).toBe(true);
+    expect((await getRenderQuota(t.db, u.id)).usedSec).toBe(used + Math.ceil(doc.duration));
+    const cancel = await t.app.inject({ method: 'POST', url: `/v1/jobs/${accepted[0]!.json().job.id}/cancel`, headers: u.headers });
+    expect(cancel.statusCode).toBe(200);
+    expect((await getRenderQuota(t.db, u.id)).usedSec).toBe(used);
+  });
+
+  it('premium templates and caption styles in the document need a premium plan to export', async () => {
+    const u = await t.createUser();
+    const id = await uploadVideo(u);
+    const { project, doc, version } = await createFromAsset(u, id);
+    // The editor only greys these out; a client can still save them into the document.
+    const withPremium: ProjectDoc = {
+      ...doc,
+      tracks: [...doc.tracks, { id: 'trk_m', kind: 'motion', clips: [{ id: 'm1', kind: 'motion', start: 0, duration: 2, templateId: 'motion.countdown', params: {} }] } as never],
+      captions: { styleId: 'caption.neon', position: 'bottom', fontScale: 1, enabled: true, segments: [{ id: 's1', start: 0, end: 1, words: [{ text: 'سلام', start: 0, end: 1 }] }] } as never,
+    };
+    const saved = await t.app.inject({ method: 'PUT', url: `/v1/projects/${project.id}/doc`, headers: u.headers, payload: { doc: withPremium, baseVersionId: version.id } });
+    expect(saved.statusCode).toBe(200);
+    const est = await t.app.inject({ method: 'GET', url: `/v1/projects/${project.id}/export/estimate?quality=720p`, headers: u.headers });
+    expect(est.json().lockedTemplates.map((l: { templateId: string }) => l.templateId).sort()).toEqual(['caption.neon', 'motion.countdown']);
+    const exp = await t.app.inject({ method: 'POST', url: `/v1/projects/${project.id}/export`, headers: u.headers, payload: { quality: '720p' } });
+    expect(exp.statusCode).toBe(403);
+    expect(exp.json().error).toMatchObject({ code: 'PLAN_REQUIRED', details: { reason: 'premium_template' } });
+    const jobs = await t.db.select().from(schema.jobs).where(eq(schema.jobs.projectId, project.id));
+    expect(jobs).toHaveLength(0);
+    // Pro may export it.
+    await setUserPlan(t.db, u.id, 'pro');
+    const ok = await t.app.inject({ method: 'POST', url: `/v1/projects/${project.id}/export`, headers: u.headers, payload: { quality: '720p' } });
+    expect(ok.statusCode).toBe(202);
+  });
 
   it('refuses to export an empty project', async () => {
     const res = await t.app.inject({ method: 'POST', url: '/v1/projects', headers: user.headers, payload: {} });

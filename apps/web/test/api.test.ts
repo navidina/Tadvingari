@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ApiClient, ApiError, createAuthApi, createMemoryTokenStore, createUsersApi, type StoredTokens } from '../src/lib/api';
+import { ApiClient, ApiError, createAuthApi, createMemoryTokenStore, createUsersApi, type LockManagerLike, type StoredTokens, type TokenStore } from '../src/lib/api';
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -16,7 +16,7 @@ function setup(handler: Handler, initial: StoredTokens | null = null) {
   }) as unknown as typeof fetch;
   const tokens = createMemoryTokenStore(initial);
   const onSessionExpired = vi.fn();
-  const client = new ApiClient({ baseUrl: 'http://api.test/', fetch: fetchImpl, tokenStore: tokens, now: () => 1_000, onSessionExpired });
+  const client = new ApiClient({ baseUrl: 'http://api.test/', fetch: fetchImpl, tokenStore: tokens, now: () => 1_000, onSessionExpired, locks: null });
   return { client, calls, tokens, onSessionExpired };
 }
 
@@ -89,6 +89,45 @@ describe('ApiClient', () => {
     expect(onSessionExpired).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['a 503 JSON error', () => json(503, { error: { code: 'INTERNAL', message: 'down', messageFa: 'خطا' } })],
+    ['a non-JSON 502 from a proxy', () => new Response('<html>Bad Gateway</html>', { status: 502 })],
+    ['a 429 rate limit', () => json(429, { error: { code: 'RATE_LIMITED', message: 'slow', messageFa: 'آهسته' } })],
+    ['a network failure', () => {
+      throw new TypeError('fetch failed');
+    }],
+  ])('keeps the session when refresh fails with %s', async (_label, refreshResponse) => {
+    const { client, tokens, onSessionExpired } = setup((url) =>
+      url.endsWith('/v1/auth/refresh') ? refreshResponse() : json(401, { error: { code: 'TOKEN_EXPIRED', message: 'expired', messageFa: 'منقضی' } }),
+    session);
+    await expect(client.get('/v1/a')).rejects.toMatchObject({ status: 401 });
+    expect(tokens.get()).toEqual(session);
+    expect(onSessionExpired).not.toHaveBeenCalled();
+  });
+
+  it('notifies subscribers added after construction (the shared singleton) and lets them unsubscribe', async () => {
+    const { client } = setup((url) =>
+      url.endsWith('/v1/auth/refresh')
+        ? json(401, { error: { code: 'TOKEN_INVALID', message: 'bad', messageFa: 'نامعتبر' } })
+        : json(401, { error: { code: 'TOKEN_EXPIRED', message: 'expired', messageFa: 'منقضی' } }),
+    session);
+    const a = vi.fn();
+    const b = vi.fn();
+    client.onSessionExpired(a);
+    const offB = client.onSessionExpired(b);
+    offB();
+    await expect(client.get('/v1/a')).rejects.toMatchObject({ code: 'TOKEN_EXPIRED' });
+    expect(a).toHaveBeenCalledOnce();
+    expect(b).not.toHaveBeenCalled();
+  });
+
+  it('reports an ended session when a request is rejected after the tokens were cleared elsewhere', async () => {
+    const { client, tokens, onSessionExpired } = setup(() => json(401, { error: { code: 'UNAUTHORIZED', message: 'no', messageFa: 'وارد شوید' } }), session);
+    tokens.set(null);
+    await expect(client.get('/v1/a')).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(onSessionExpired).toHaveBeenCalledOnce();
+  });
+
   it('does not refresh on other 401 codes', async () => {
     const handler = vi.fn(() => json(401, { error: { code: 'UNAUTHORIZED', message: 'no', messageFa: 'وارد شوید' } }));
     const { client, calls } = setup(handler, session);
@@ -117,3 +156,74 @@ describe('auth/users helpers', () => {
     expect(JSON.parse(String(calls.at(-1)!.init.body))).toEqual({ refreshToken: 'ref-12345678' });
   });
 });
+
+/** In-memory Web Locks: one holder per name, FIFO. */
+function createLocks(): LockManagerLike {
+  const tails = new Map<string, Promise<unknown>>();
+  return {
+    request<T>(name: string, cb: () => Promise<T>): Promise<T> {
+      const prev = tails.get(name) ?? Promise.resolve();
+      const run = prev.then(cb, cb);
+      tails.set(name, run.catch(() => undefined));
+      return run;
+    },
+  };
+}
+
+/** Refresh endpoint with rotation and reuse detection like services/sessions.ts rotateSession. */
+function rotatingServer() {
+  let n = 1;
+  const valid = new Set(['R1']);
+  const replaced = new Set<string>();
+  const access = new Set<string>();
+  let refreshCalls = 0;
+  let familyRevoked = false;
+  const handler = async (url: string, init: RequestInit): Promise<Response> => {
+    if (url.endsWith('/v1/auth/refresh')) {
+      refreshCalls++;
+      await new Promise((r) => setTimeout(r, 5));
+      const { refreshToken } = JSON.parse(String(init.body)) as { refreshToken: string };
+      if (replaced.has(refreshToken) || familyRevoked) {
+        familyRevoked = true;
+        valid.clear();
+        access.clear();
+        return json(401, { error: { code: 'TOKEN_INVALID', message: 'reuse', messageFa: 'نامعتبر', details: { reason: 'refresh_token_reuse' } } });
+      }
+      if (!valid.has(refreshToken)) return json(401, { error: { code: 'TOKEN_INVALID', message: 'bad', messageFa: 'نامعتبر' } });
+      valid.delete(refreshToken);
+      replaced.add(refreshToken);
+      n++;
+      valid.add(`R${n}`);
+      access.add(`A${n}`);
+      return json(200, { accessToken: `A${n}`, refreshToken: `R${n}`, expiresIn: 900 });
+    }
+    const auth = (init.headers as Record<string, string>).authorization ?? '';
+    return access.has(auth.replace('Bearer ', '')) ? json(200, { ok: true }) : json(401, { error: { code: 'TOKEN_EXPIRED', message: 'expired', messageFa: 'منقضی' } });
+  };
+  return { handler, stats: () => ({ refreshCalls, familyRevoked }) };
+}
+
+describe('refresh across tabs', () => {
+  function tab(store: TokenStore, locks: LockManagerLike | null, handler: Handler) {
+    const onSessionExpired = vi.fn();
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => handler(String(input), init ?? {})) as unknown as typeof fetch;
+    return { client: new ApiClient({ baseUrl: 'http://api.test', fetch: fetchImpl, tokenStore: store, locks, onSessionExpired }), onSessionExpired };
+  }
+
+  it('two tabs whose access tokens expire together refresh once and both stay signed in', async () => {
+    const server = rotatingServer();
+    const shared = createMemoryTokenStore({ accessToken: 'A1-expired', refreshToken: 'R1', expiresAt: 0 }); // localStorage
+    const locks = createLocks(); // navigator.locks is per origin, shared by the tabs
+    const editor = tab(shared, locks, server.handler);
+    const jobs = tab(shared, locks, server.handler);
+
+    const [a, b] = await Promise.all([editor.client.get<{ ok: boolean }>('/v1/projects/p1'), jobs.client.get<{ ok: boolean }>('/v1/jobs')]);
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(server.stats()).toEqual({ refreshCalls: 1, familyRevoked: false });
+    expect(shared.get()?.refreshToken).toBe('R2');
+    expect(editor.onSessionExpired).not.toHaveBeenCalled();
+    expect(jobs.onSessionExpired).not.toHaveBeenCalled();
+  });
+});
+

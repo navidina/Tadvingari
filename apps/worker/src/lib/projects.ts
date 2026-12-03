@@ -104,17 +104,22 @@ export async function updateProjectDoc(
   });
 }
 
-/** Create a project owned by the job owner with `doc` as its first version. */
+/**
+ * Create a project owned by the job owner with `doc` as its first version. With `id` (derived from
+ * the job id) the call is idempotent: a retried job gets the project its earlier attempt created
+ * instead of a duplicate.
+ */
 export async function createProject(
   db: Database,
   owner: JobOwner & { userId: string },
-  input: { title: string; doc: ProjectDoc; label: string },
+  input: { title: string; doc: ProjectDoc; label: string; id?: string },
 ): Promise<{ projectId: string; versionId: string; doc: ProjectDoc }> {
   const doc = finalizeDoc(input.doc);
   return db.transaction(async (tx) => {
     const [p] = await tx
       .insert(schema.projects)
       .values({
+        ...(input.id ? { id: input.id } : {}),
         ownerType: owner.teamId ? 'team' : 'user',
         userId: owner.userId,
         teamId: owner.teamId,
@@ -122,8 +127,20 @@ export async function createProject(
         aspect: doc.aspect,
         durationSec: effectiveDuration(doc),
       })
+      .onConflictDoNothing({ target: schema.projects.id })
       .returning({ id: schema.projects.id });
-    const versionId = await insertVersion(tx, p!.id, doc, input.label, owner.userId);
-    return { projectId: p!.id, versionId, doc };
+    if (!p) {
+      // Created by an earlier attempt of the same job: reuse it (and its first version).
+      const [existing] = await tx.select().from(schema.projects).where(eq(schema.projects.id, input.id!)).for('update');
+      if (!existing || !canUseProject(owner, existing)) throw new AppError('CONFLICT', { messageFa: 'شناسهٔ پروژه تکراری است.', details: { projectId: input.id } });
+      if (existing.currentVersionId) {
+        const { doc: storedDoc } = await loadVersion(tx, existing);
+        return { projectId: existing.id, versionId: existing.currentVersionId, doc: storedDoc };
+      }
+      const versionId = await insertVersion(tx, existing.id, doc, input.label, owner.userId);
+      return { projectId: existing.id, versionId, doc };
+    }
+    const versionId = await insertVersion(tx, p.id, doc, input.label, owner.userId);
+    return { projectId: p.id, versionId, doc };
   });
 }

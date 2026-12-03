@@ -15,6 +15,7 @@ import { TableWrap, tdClass, thClass } from '@/components/ui/misc';
 import { useFeedback } from '@/components/ui/overlay';
 import { Alert, Badge, Button, Card, CardHeader, EmptyState, PageHeader, Skeleton, type BadgeTone } from '@/components/ui/primitives';
 import { cn } from '@/lib/cn';
+import { StackTable } from '@/components/ui/stack-table';
 
 const PAYMENT_STATUS: Record<PaymentDto['status'], { label: string; tone: BadgeTone }> = {
   pending: { label: 'در انتظار پرداخت', tone: 'warning' },
@@ -210,7 +211,7 @@ export function BillingPage() {
           <Skeleton className="mt-4 h-32 w-full" />
         ) : payments.data?.items.length ? (
           <TableWrap className="mt-4">
-            <table className="w-full">
+            <StackTable>
               <thead>
                 <tr>
                   <th className={thClass}>بابت</th>
@@ -245,7 +246,7 @@ export function BillingPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </StackTable>
           </TableWrap>
         ) : (
           <EmptyState className="mt-4" icon={<IconReceipt size={24} />} title="هنوز پرداختی ندارید" />

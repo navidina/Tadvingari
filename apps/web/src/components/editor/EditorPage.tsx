@@ -24,14 +24,26 @@ function FullScreen({ children }: { children: ReactNode }) {
 
 /** Waits for the session; anonymous visitors go to /login and come back here afterwards. */
 export function AuthGate({ children }: { children: (api: EditorApi) => ReactNode }) {
-  const { status, client } = useAuth();
+  const { status, client, user, errorFa, reload } = useAuth();
   const router = useRouter();
   const path = usePathname();
   const api = useMemo(() => createEditorApi(client), [client]);
   useEffect(() => {
     if (status === 'anonymous') router.replace(`/login?next=${encodeURIComponent(path)}`);
   }, [status, router, path]);
-  if (status !== 'authenticated') {
+  // A transient failure of /v1/users/me keeps the session: stay in the editor if we know the user.
+  if (status === 'error' && !user) {
+    return (
+      <FullScreen>
+        <div className="flex max-w-sm flex-col items-center gap-3 text-sm text-fg-muted" role="alert" data-testid="editor-auth-error">
+          <IconAlert size={28} className="text-danger" />
+          <p className="leading-6">{errorFa}</p>
+          <Button onClick={() => void reload()}>تلاش دوباره</Button>
+        </div>
+      </FullScreen>
+    );
+  }
+  if (status !== 'authenticated' && !(status === 'error' && user)) {
     return (
       <FullScreen>
         <div className="flex flex-col items-center gap-3 text-sm text-fg-muted" data-testid="editor-auth-wait">

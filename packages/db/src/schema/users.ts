@@ -24,6 +24,11 @@ export const users = pgTable(
     legalInfo: jsonb('legal_info').$type<InvoiceBuyer>(),
     /** Set when the user asked to delete the account; processed after a grace period. */
     deletionRequestedAt: tstz('deletion_requested_at'),
+    /**
+     * Opt-in (privacy policy §3.4): when set, caption corrections of this user's personal projects
+     * are kept with the transcript as speech-to-text training samples. Null = no consent.
+     */
+    captionDataConsentAt: tstz('caption_data_consent_at'),
     lastLoginAt: tstz('last_login_at'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

@@ -18,7 +18,6 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const webDir = path.resolve(here, '..');
 const repoRoot = path.resolve(webDir, '../..');
 const apiDir = path.join(repoRoot, 'apps/api');
-const dbDir = path.join(repoRoot, 'packages/db');
 export const shotsDir = path.join(repoRoot, 'docs/screenshots');
 const tsx = path.join(repoRoot, 'node_modules/.bin/tsx');
 const nextBin = path.join(webDir, 'node_modules/.bin/next');
@@ -155,11 +154,10 @@ export async function stopAccountStack(s: AccountStack): Promise<void> {
     }
   }
   await runTs(
-    `const { default: pg } = await import('pg');
-     const u = new URL(${JSON.stringify(s.baseDbUrl)}); u.pathname = '/postgres';
-     const c = new pg.Client({ connectionString: u.toString() }); await c.connect();
-     await c.query('DROP DATABASE IF EXISTS "${s.dbName}" WITH (FORCE)'); await c.end();`,
-    dbDir,
+    `const { dropDatabase } = await import('@tadvingari/db/testing');
+     await dropDatabase(${JSON.stringify(s.baseDbUrl)}, ${JSON.stringify(s.dbName)});
+     process.exit(0);`,
+    apiDir,
   ).catch((err: unknown) => console.warn('could not drop the e2e database', err));
 }
 

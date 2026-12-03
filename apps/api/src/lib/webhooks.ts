@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { guardedFetch, isPrivateAddress as isNonPublicAddress } from '@tadvingari/ai';
 
 /*
  * Outgoing webhooks of the business render API (`/v1/public/*`). Dependency-free (node built-ins
@@ -131,7 +132,7 @@ export interface PreparedRenderWebhook {
  * job, no `webhookUrl`, or not in a final state). `download` is the signed URL of the output asset.
  * Worker usage after the job row reached its final status:
  *   const hook = prepareRenderWebhook(job, env.JWT_SECRET, download);
- *   if (hook) await deliverWebhook({ ...hook, allowHttp: env.NODE_ENV !== 'production', allowPrivate: env.NODE_ENV !== 'production' });
+ *   if (hook) await deliverWebhook({ ...hook, allowHttp: env.NODE_ENV !== 'production', allowPrivate: env.ALLOW_PRIVATE_FETCH });
  */
 export function prepareRenderWebhook(
   job: RenderJobLike,
@@ -187,38 +188,21 @@ export class WebhookUrlError extends Error {
   }
 }
 
-/** True for loopback, private, link-local, CGNAT, multicast and other non-public IPs. */
+/**
+ * True for loopback, private, link-local, CGNAT, multicast and other non-public IPs, including
+ * every IPv4-mapped/compatible IPv6 spelling (`::ffff:7f00:1` is what WHATWG URL turns
+ * `[::ffff:127.0.0.1]` into). Delegates to the shared BlockList guard in @tadvingari/ai.
+ * Non-IP strings return false (host names are resolved and checked separately).
+ */
 export function isPrivateAddress(ip: string): boolean {
-  const kind = isIP(ip);
-  if (kind === 4) {
-    const [a, b] = ip.split('.').map(Number) as [number, number, number, number];
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 192 && b === 0) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224
-    );
-  }
-  if (kind === 6) {
-    const v = ip.toLowerCase().replace(/^\[|\]$/g, '');
-    if (v === '::' || v === '::1') return true;
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(v);
-    if (mapped) return isPrivateAddress(mapped[1]!);
-    return v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe8') || v.startsWith('fe9') || v.startsWith('fea') || v.startsWith('feb') || v.startsWith('ff');
-  }
-  return false;
+  const v = ip.replace(/^\[|\]$/g, '');
+  return isIP(v) !== 0 && isNonPublicAddress(v);
 }
 
 export interface CallbackUrlPolicy {
   /** Allow `http:` (dev/test). Production requires https. */
   allowHttp?: boolean;
-  /** Allow loopback/private hosts (dev/test only). */
+  /** Allow loopback/private hosts (only with env ALLOW_PRIVATE_FETCH=true, i.e. automated tests). */
   allowPrivate?: boolean;
 }
 
@@ -289,7 +273,9 @@ export async function deliverWebhook(opts: DeliverWebhookOptions): Promise<Deliv
     const addresses = await (opts.resolve ?? defaultResolve)(url.hostname);
     if (addresses.length === 0 || addresses.some(isPrivateAddress)) throw new WebhookUrlError('callback host resolves to a non-public address', 'private_address');
   }
-  const fetchImpl = opts.fetchImpl ?? fetch;
+  // Default fetch re-checks every resolved address at connect time (DNS rebinding: the host could
+  // answer public above and loopback on the real connection).
+  const fetchImpl = opts.fetchImpl ?? (opts.allowPrivate ? fetch : guardedFetch);
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const total = Math.max(1, opts.attempts ?? 4);
   const backoff = opts.backoffMs ?? ((attempt: number) => 1000 * 4 ** (attempt - 1));

@@ -85,6 +85,11 @@ export function AiActionBar({
             هزینه:
             {estimating && !estimate ? <Spinner className="size-3.5" /> : estimate ? <TokenCost tokens={estimate.tokens} /> : <span>—</span>}
             {estimate?.requiresConfirmation ? <span className="text-[11px]">(پس از دیدن پیش‌نمایش)</span> : null}
+            {estimate?.previewTokens ? (
+              <span className="text-[11px]" data-testid={testId ? `${testId}-preview-cost` : undefined}>
+                + پیش‌نمایش {formatTokens(estimate.previewTokens)}
+              </span>
+            ) : null}
           </span>
           <span>
             موجودی: <span className="font-semibold text-fg">{wallet ? formatTokens(wallet.available) : estimate ? formatTokens(estimate.available) : '…'}</span>
@@ -100,8 +105,8 @@ export function AiActionBar({
               ? error
               : {
                   code: 'INSUFFICIENT_TOKENS',
-                  messageFa: `برای «${labelFa}» ${formatTokens(estimate!.tokens)} لازم است ولی موجودی قابل‌استفادهٔ شما ${formatTokens(Math.max(0, estimate!.available))} است.`,
-                  required: estimate!.tokens,
+                  messageFa: `برای «${labelFa}» ${formatTokens(estimate!.tokens + (estimate!.previewTokens ?? 0))} لازم است ولی موجودی قابل‌استفادهٔ شما ${formatTokens(Math.max(0, estimate!.available))} است.`,
+                  required: estimate!.tokens + (estimate!.previewTokens ?? 0),
                   available: estimate!.available,
                   topUpPath: '/wallet',
                 }

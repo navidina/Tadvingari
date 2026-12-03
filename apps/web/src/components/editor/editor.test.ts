@@ -4,7 +4,7 @@ import { createMotionClip, createTextClip, sequentialIds } from '@/lib/timeline'
 import { getTemplate } from '@tadvingari/templates';
 import type { EditorApi, JobView } from './api';
 import { addClip, getClip, patchClip, removeClip, timelineContext, toHex, toTimelineAsset } from './doc-actions';
-import { parseProgressData, watchJob, type JobSnapshot } from './jobs';
+import { jobEventsPath, MAX_STREAM_RENEWALS, parseProgressData, watchJob, type JobSnapshot } from './jobs';
 import { mergeServerChange } from './merge';
 import { guessMime, kindForFile } from './upload';
 
@@ -137,10 +137,11 @@ describe('job watching', () => {
     }
   }
 
+  let tokens = 0;
   function fakeApi(getJob: () => Promise<{ job: JobView }>): EditorApi {
     return {
       client: { url: (p: string) => `http://api.test${p}` },
-      streamToken: async () => ({ streamToken: 't', expiresAt: '', url: '/v1/jobs/j1/events?token=t' }),
+      streamToken: vi.fn(async () => ({ streamToken: `st${++tokens}`, expiresAt: '', url: `/v1/jobs/j1/events?streamToken=st${tokens}` })),
       getJob,
     } as unknown as EditorApi;
   }
@@ -151,7 +152,8 @@ describe('job watching', () => {
     const stop = watchJob(fakeApi(() => Promise.reject(new Error('unused'))), 'j1', { onUpdate: (s) => updates.push(s), onDone: done, eventSource: FakeEventSource as unknown as typeof EventSource });
     await vi.waitFor(() => expect(FakeEventSource.last).not.toBe(null));
     const es = FakeEventSource.last!;
-    expect(es.url).toBe('http://api.test/v1/jobs/j1/events?token=t');
+    expect(es.url).toMatch(/^http:\/\/api\.test\/v1\/jobs\/j1\/events\?streamToken=st\d+$/);
+    expect(es.url).not.toMatch(/[?&]token=/);
     es.emit(event({ progress: 50 }));
     es.emit(event({ progress: 30 }));
     es.emit(event({ status: 'succeeded', progress: 100, output: { transcriptId: 'x', language: 'fa', durationSec: 1, segments: [] } }));
@@ -173,5 +175,49 @@ describe('job watching', () => {
     for (let i = 0; i < 3; i++) FakeEventSource.last!.onerror?.();
     await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
     expect(done.mock.calls[0]![0].status).toBe('failed');
+  });
+
+  it('builds the events URL from the job-scoped stream token only', () => {
+    expect(jobEventsPath('j 1', 'a+b/c')).toBe('/v1/jobs/j%201/events?streamToken=a%2Bb%2Fc');
+  });
+
+  it('re-mints the stream token when the server closes the stream early (expired token)', async () => {
+    FakeEventSource.last = null;
+    const api = fakeApi(() => Promise.reject(new Error('unused')));
+    const updates: JobSnapshot[] = [];
+    const done = vi.fn();
+    watchJob(api, 'j1', { onUpdate: (s) => updates.push(s), onDone: done, eventSource: FakeEventSource as unknown as typeof EventSource });
+    await vi.waitFor(() => expect(FakeEventSource.last).not.toBe(null));
+    const first = FakeEventSource.last!;
+    first.emit(event({ progress: 20 }));
+    first.readyState = 2; // server answered 401 / closed the stream
+    first.onerror?.();
+    await vi.waitFor(() => expect(FakeEventSource.last).not.toBe(first));
+    const second = FakeEventSource.last!;
+    expect(api.streamToken).toHaveBeenCalledTimes(2);
+    expect(second.url).not.toBe(first.url);
+    expect(first.closed).toBe(true);
+    second.emit(event({ status: 'succeeded', progress: 100 }));
+    expect(updates.map((u) => u.progress)).toEqual([20, 100]);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('polls after the renewals are used up', async () => {
+    FakeEventSource.last = null;
+    const getJob = vi.fn(async () => ({ job: { id: 'j1', status: 'succeeded', progress: 100, output: null, error: null } as unknown as JobView }));
+    const api = fakeApi(getJob);
+    const done = vi.fn();
+    watchJob(api, 'j1', { onUpdate: () => undefined, onDone: done, pollMs: 5, eventSource: FakeEventSource as unknown as typeof EventSource });
+    for (let i = 0; i <= MAX_STREAM_RENEWALS; i++) {
+      await vi.waitFor(() => expect(api.streamToken).toHaveBeenCalledTimes(i + 1));
+      await vi.waitFor(() => expect(FakeEventSource.last).not.toBe(null));
+      const es = FakeEventSource.last!;
+      FakeEventSource.last = null;
+      es.readyState = 2;
+      es.onerror?.();
+    }
+    await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+    expect(api.streamToken).toHaveBeenCalledTimes(MAX_STREAM_RENEWALS + 1);
+    expect(getJob).toHaveBeenCalled();
   });
 });

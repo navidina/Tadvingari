@@ -29,7 +29,23 @@ export const envSchema = z.object({
   PUBLIC_BASE_URL: z.string().default('http://localhost:4000'),
   WEB_BASE_URL: z.string().default('http://localhost:3000'),
   CORS_ORIGINS: z.string().default('http://localhost:3000'),
-  TRUST_PROXY: bool.default(false),
+  /**
+   * Which reverse proxies may set X-Forwarded-For (Fastify `trustProxy`). `false` (default) = none;
+   * a comma-separated list of addresses/CIDRs or proxy-addr names (`loopback`, `uniquelocal`,
+   * `linklocal`) = only those hops; a number = that many hops. `true` (trust every hop) makes
+   * `req.ip` the client-chosen leftmost entry, so production refuses it (see loadEnv).
+   */
+  TRUST_PROXY: z
+    .union([z.boolean(), z.number(), z.string()])
+    .default(false)
+    .transform((v): boolean | number | string[] => {
+      if (typeof v === 'boolean' || typeof v === 'number') return v;
+      const t = v.trim().toLowerCase();
+      if (['', '0', 'false', 'no', 'off'].includes(t)) return false;
+      if (['true', 'yes', 'on'].includes(t)) return true;
+      if (/^\d+$/.test(t)) return Number(t);
+      return envList(v);
+    }),
   /**
    * SSRF guard switch for server-side fetches of user-supplied URLs (product links and their
    * images, render webhook callbacks). false (default, also in development) = private, loopback and
@@ -72,6 +88,11 @@ export const envSchema = z.object({
   PAYMENT_GATEWAY: z.enum(['mock', 'zarinpal']).default('mock'),
   ZARINPAL_MERCHANT_ID: optionalString,
   ZARINPAL_SANDBOX: bool.default(true),
+  /**
+   * Staging-only escape hatch: allow the mock gateway / Zarinpal sandbox with NODE_ENV=production.
+   * Both credit tokens without real money, so loadEnv refuses them in production unless this is true.
+   */
+  ALLOW_TEST_PAYMENTS: bool.default(false),
   PAYMENT_CALLBACK_URL: z.string().default('http://localhost:4000/v1/payments/callback'),
   VAT_PERCENT: z.coerce.number().min(0).max(100).default(10),
   SELLER_LEGAL_NAME: z.string().default('تدوین‌گر'),
@@ -141,6 +162,20 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
   const env = result.data;
   if (env.NODE_ENV === 'production' && env.JWT_SECRET.startsWith('dev-only-')) {
     throw new Error('Invalid environment:\n  JWT_SECRET must be set in production');
+  }
+  if (env.NODE_ENV === 'production' && !env.ALLOW_TEST_PAYMENTS) {
+    // Mock and sandbox payments verify without money changing hands → free tokens and plans.
+    if (env.PAYMENT_GATEWAY === 'mock') {
+      throw new Error('Invalid environment:\n  PAYMENT_GATEWAY=mock is not allowed in production (set ALLOW_TEST_PAYMENTS=true for staging)');
+    }
+    if (env.ZARINPAL_SANDBOX) {
+      throw new Error('Invalid environment:\n  ZARINPAL_SANDBOX=true is not allowed in production (set ALLOW_TEST_PAYMENTS=true for staging)');
+    }
+  }
+  if (env.NODE_ENV === 'production' && env.TRUST_PROXY === true) {
+    throw new Error(
+      'Invalid environment:\n  TRUST_PROXY=true trusts a client-supplied X-Forwarded-For in production; list the proxy addresses instead (e.g. TRUST_PROXY=loopback,uniquelocal)',
+    );
   }
   return env;
 }

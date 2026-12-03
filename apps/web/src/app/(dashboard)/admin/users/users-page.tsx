@@ -11,6 +11,7 @@ import { Modal, useFeedback } from '@/components/ui/overlay';
 import { Alert, Badge, Button, Card, Field, Input, KeyValue, PageHeader, Select, Skeleton } from '@/components/ui/primitives';
 import { cn } from '@/lib/cn';
 import type { AdminUserRow } from '@/lib/api/admin';
+import { StackTable } from '@/components/ui/stack-table';
 
 function UserDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
   const apis = useApis();
@@ -173,7 +174,7 @@ export function UsersPage() {
           <Skeleton className="h-60 w-full" />
         ) : (
           <TableWrap>
-            <table className="w-full">
+            <StackTable>
               <thead>
                 <tr>
                   <th className={thClass}>کاربر</th>
@@ -203,7 +204,7 @@ export function UsersPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </StackTable>
           </TableWrap>
         )}
         {res.data && !rows.length ? <p className="py-6 text-center text-sm text-fg-muted">کاربری پیدا نشد.</p> : null}

@@ -4,7 +4,7 @@
  * the old ones (longest common subsequence) and only the changed/inserted words get new times,
  * distributed by length inside the time they replace.
  */
-import { computeContentDuration, createId, normalizePersian, type CaptionSegment, type CaptionsConfig, type ProjectDoc, type Word } from '@tadvingari/shared';
+import { computeContentDuration, createId, normalizePersian, type CaptionSegment, type CaptionsConfig, type MotionParamValue, type ParamDef, type ProjectDoc, type Word } from '@tadvingari/shared';
 
 /** Shortest duration given to a word that needs new timing (seconds). */
 export const MIN_WORD_SEC = 0.08;
@@ -336,4 +336,90 @@ export function withCaptions(doc: ProjectDoc, patch: Partial<CaptionsConfig>): P
   const captions: CaptionsConfig = { ...current, ...patch };
   const end = captions.segments.reduce((m, s) => Math.max(m, s.end), 0);
   return { ...doc, captions, duration: Math.max(computeContentDuration(doc), end) };
+}
+
+// ---------------------------------------------------------------------------
+// Caption style params (`captions.params`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Params the caption style panel does not show in the generated form: the active-word colour is
+ * the existing `captions.highlightColor` swatch row (it wins over the style param in the
+ * composer) and image params are not supported for captions.
+ */
+export function editableCaptionParams(params: readonly ParamDef[]): ParamDef[] {
+  return params.filter((p) => p.key !== 'highlightColor' && p.type !== 'image');
+}
+
+/** A value that the composer accepts for this param, or undefined (mirrors its filtering). */
+export function coerceCaptionParam(p: ParamDef, value: MotionParamValue): MotionParamValue | undefined {
+  switch (p.type) {
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value) ? Math.min(p.max ?? Infinity, Math.max(p.min ?? -Infinity, value)) : undefined;
+    case 'boolean':
+      return typeof value === 'boolean' ? value : undefined;
+    case 'select':
+      return typeof value === 'string' && p.options.some((o) => o.value === value) ? value : undefined;
+    case 'text':
+    case 'textarea':
+      return typeof value === 'string' ? (p.maxLength ? value.slice(0, p.maxLength) : value) : undefined;
+    case 'color':
+      return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : undefined;
+    case 'font':
+      return typeof value === 'string' ? value : undefined;
+    case 'image':
+      return undefined;
+  }
+}
+
+function isDefault(p: ParamDef, v: MotionParamValue): boolean {
+  return p.type === 'color' && typeof v === 'string' && typeof p.default === 'string' ? v.toLowerCase() === p.default.toLowerCase() : v === p.default;
+}
+
+/** Params of `raw` that the style declares with an acceptable value; undefined when none are left. */
+export function pruneCaptionParams(raw: Record<string, MotionParamValue> | undefined, params: readonly ParamDef[]): Record<string, MotionParamValue> | undefined {
+  if (!raw) return undefined;
+  const defs = new Map(params.map((p) => [p.key, p]));
+  const out: Record<string, MotionParamValue> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const def = defs.get(key);
+    const v = def ? coerceCaptionParam(def, value) : undefined;
+    if (v !== undefined && !isDefault(def!, v)) out[key] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Form values: the stored overrides on top of the style's defaults. */
+export function captionParamValues(params: readonly ParamDef[], raw: Record<string, MotionParamValue> | undefined): Record<string, MotionParamValue> {
+  const out: Record<string, MotionParamValue> = {};
+  for (const p of params) out[p.key] = raw?.[p.key] ?? p.default;
+  return out;
+}
+
+/**
+ * Sets one style param. A value equal to the default removes the override so documents only
+ * carry real changes; the `params` field disappears when empty.
+ */
+export function setCaptionParam(doc: ProjectDoc, params: readonly ParamDef[], key: string, value: MotionParamValue): ProjectDoc {
+  const def = params.find((p) => p.key === key);
+  const v = def ? coerceCaptionParam(def, value) : undefined;
+  if (!def || v === undefined) return doc;
+  const next: Record<string, MotionParamValue> = { ...(doc.captions?.params ?? {}) };
+  if (isDefault(def, v)) delete next[key];
+  else next[key] = v;
+  return withCaptionParams(doc, Object.keys(next).length ? next : undefined);
+}
+
+/** New caption style: switch `styleId` and keep only the overrides the new style understands. */
+export function switchCaptionStyle(doc: ProjectDoc, styleId: string, params: readonly ParamDef[]): ProjectDoc {
+  const next = withCaptions(doc, { styleId });
+  return withCaptionParams(next, pruneCaptionParams(next.captions?.params, params));
+}
+
+export function withCaptionParams(doc: ProjectDoc, params: Record<string, MotionParamValue> | undefined): ProjectDoc {
+  const next = withCaptions(doc, {});
+  const captions = { ...next.captions! };
+  if (params) captions.params = params;
+  else delete captions.params;
+  return { ...next, captions };
 }

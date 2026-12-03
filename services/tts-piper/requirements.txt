@@ -1,0 +1,10 @@
+# Runtime dependencies (pinned). piper-tts bundles espeak-ng (phonemizer data included) and runs the
+# voices with onnxruntime on CPU (CUDA with onnxruntime-gpu, see README).
+fastapi==0.165.0
+starlette==1.10.0
+uvicorn==0.55.0
+pydantic==2.14.4
+anyio==4.16.0
+piper-tts==1.8.0
+onnxruntime==1.32.0
+numpy==2.5.5

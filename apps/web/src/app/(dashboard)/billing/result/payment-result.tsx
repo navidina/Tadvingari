@@ -10,29 +10,21 @@ import { faDateTime, faNum, toman } from '@/components/ui/format';
 import { IconAlert, IconCheck, IconClose } from '@/components/ui/icons';
 import { KeyValue, LinkButton, Skeleton } from '@/components/ui/primitives';
 import { cn } from '@/lib/cn';
-import type { PaymentResultStatus } from '@/lib/api/billing';
-import { parseResultStatus } from '@/components/account/validators';
-
-const COPY: Record<PaymentResultStatus, { title: string; body: string; tone: 'success' | 'danger' | 'warning' }> = {
-  paid: { title: 'پرداخت با موفقیت انجام شد', body: 'سفارش شما فعال شد و فاکتور صادر شد.', tone: 'success' },
-  already_paid: { title: 'این پرداخت قبلاً تأیید شده است', body: 'سفارش شما پیش‌تر فعال شده بود.', tone: 'success' },
-  canceled: { title: 'پرداخت لغو شد', body: 'مبلغی از حساب شما کسر نشده است. اگر کسر شده باشد، حداکثر تا ۷۲ ساعت توسط بانک برمی‌گردد.', tone: 'warning' },
-  failed: { title: 'پرداخت ناموفق بود', body: 'تراکنش توسط بانک تأیید نشد. اگر مبلغی کسر شده، حداکثر تا ۷۲ ساعت برمی‌گردد.', tone: 'danger' },
-  error: { title: 'خطا در بررسی پرداخت', body: 'وضعیت پرداخت مشخص نشد. چند دقیقهٔ دیگر سوابق پرداخت را بررسی کنید یا با پشتیبانی تماس بگیرید.', tone: 'danger' },
-};
-
+import { paymentResultView, purposeLabel, reconcileStatus, RESULT_COPY, retryHref } from '@/components/billing/payment-result';
 
 export function PaymentResult() {
   const params = useSearchParams();
   const apis = useApis();
   const { wallet, reloadWallet } = useShell();
-  const status = parseResultStatus(params.get('status'));
-  const paymentId = params.get('paymentId');
-  const refId = params.get('refId');
+  const view = paymentResultView(params);
+  const { paymentId } = view;
   const payment = useResource(() => apis.billing.payment(paymentId ?? ''), [paymentId, apis], { enabled: Boolean(paymentId) });
+  const status = reconcileStatus(view.status, payment.data?.status);
   const ok = status === 'paid' || status === 'already_paid';
-  const copy = COPY[status];
+  const copy = RESULT_COPY[status];
+  const refId = view.refId ?? payment.data?.refId ?? null;
 
+  // The wallet chip and balance shown here were loaded before the bank round-trip.
   useEffect(() => {
     if (ok) void reloadWallet();
   }, [ok, reloadWallet]);
@@ -50,14 +42,15 @@ export function PaymentResult() {
       <div>
         <h1 className="text-2xl font-black">{copy.title}</h1>
         <p className="mt-2 leading-7 text-fg-muted">{copy.body}</p>
+        {view.detail && status === 'error' ? <p className="mt-1 text-sm text-fg-muted" data-testid="result-detail">{view.detail}</p> : null}
       </div>
       <div className="w-full rounded-2xl border border-border bg-surface p-5 text-start">
-        {payment.loading && paymentId ? (
+        {payment.loading && paymentId && !payment.data ? (
           <Skeleton className="h-24 w-full" />
         ) : (
           <div className="flex flex-col gap-2.5">
             {payment.data ? <KeyValue label="مبلغ" value={toman(payment.data.amountRial)} /> : null}
-            {payment.data ? <KeyValue label="بابت" value={payment.data.purpose === 'subscription' ? 'اشتراک' : payment.data.purpose === 'marketplace' ? 'بازارچه' : 'خرید توکن'} /> : null}
+            {payment.data ? <KeyValue label="بابت" value={purposeLabel(payment.data.purpose)} /> : null}
             {refId ? (
               <KeyValue
                 label="کد پیگیری بانک"
@@ -89,7 +82,7 @@ export function PaymentResult() {
           </>
         ) : (
           <>
-            <LinkButton href="/wallet">تلاش دوباره</LinkButton>
+            <LinkButton href={retryHref(payment.data?.purpose)}>تلاش دوباره</LinkButton>
             <LinkButton href="/billing" variant="outline">
               سوابق پرداخت
             </LinkButton>

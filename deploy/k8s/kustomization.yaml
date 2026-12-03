@@ -19,4 +19,5 @@ resources:
   - stt-whisper.yaml
   - ingress.yaml
   - backup-cronjob.yaml
-# migrate-job.yaml is applied separately before each rollout; secrets.example.yaml is a template.
+# migrate-job.yaml is applied separately before each rollout; secrets.example.yaml is a template;
+# tts-piper.yaml (self-hosted TTS) is opt-in: add it here when TTS_PROVIDER=http points at it.

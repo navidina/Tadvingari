@@ -247,6 +247,8 @@ export interface WaitlistKpi {
   waitlistLast7d: number;
   registeredUsers: number;
   waitlistConverted: number;
+  /** Ticked «آماده‌ام پیش‌خرید کنم» (gate 0 → 1: 10 ready to pre-buy). */
+  presaleIntent: number;
   bySource: { source: string; entries: number; last7d: number }[];
 }
 
@@ -259,7 +261,8 @@ export async function waitlistKpi(db: DbOrTx, now: Date): Promise<WaitlistKpi> {
       (SELECT count(*) FROM waitlist_entries WHERE created_at <= ${ts(now)}) AS entries,
       (SELECT count(*) FROM waitlist_entries WHERE created_at >= ${ts(from7)} AND created_at <= ${ts(now)}) AS last7d,
       (SELECT count(*) FROM users WHERE role = 'user' AND status <> 'deleted' AND created_at <= ${ts(now)}) AS registered,
-      (SELECT count(*) FROM waitlist_entries w WHERE EXISTS (SELECT 1 FROM users u WHERE u.phone = w.phone)) AS converted`,
+      (SELECT count(*) FROM waitlist_entries w WHERE EXISTS (SELECT 1 FROM users u WHERE u.phone = w.phone)) AS converted,
+      (SELECT count(*) FROM waitlist_entries WHERE presale AND created_at <= ${ts(now)}) AS presale`,
   );
   const bySource = await rows(
     db,
@@ -272,6 +275,7 @@ export async function waitlistKpi(db: DbOrTx, now: Date): Promise<WaitlistKpi> {
     waitlistLast7d: num(r?.last7d),
     registeredUsers: num(r?.registered),
     waitlistConverted: num(r?.converted),
+    presaleIntent: num(r?.presale),
     bySource: bySource.map((x) => ({ source: String(x.source), entries: num(x.entries), last7d: num(x.last7d) })),
   };
 }

@@ -7,7 +7,21 @@
  * bg-brand-600, text-accent-500, ring-ring, etc.
  */
 
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+/*
+ * `dark:` follows the same rule as the colour tokens below: an explicit data-theme="dark", or the
+ * OS preference when no theme was chosen (data-theme unset = «خودکار»). Without the media branch,
+ * «خودکار» on a dark OS would give dark tokens with the light-only `dark:` overrides missing.
+ */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme]), :root:not([data-theme]) *) {
+      @slot;
+    }
+  }
+}
 
 @theme {
   --font-sans: var(--font-vazirmatn), "Vazirmatn", Tahoma, system-ui, sans-serif;
@@ -126,5 +140,74 @@
   input[inputmode="numeric"] {
     direction: ltr;
     unicode-bidi: plaintext;
+  }
+}
+
+/*
+ * Stacked-card tables (<StackTable> / class="table-stack"): under 640 px each row is a card and
+ * each cell a «label … value» line, the label coming from `data-label` (copied from the header).
+ * Deliberately outside @layer so it wins over the cell utilities (whitespace-nowrap, min-w-*,
+ * hidden sm:table-cell: columns hidden on phones come back as card lines when they have a label).
+ */
+@media (max-width: 639.98px) {
+  .table-stack {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .table-stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .table-stack tbody,
+  .table-stack tfoot {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding: 0.75rem 0;
+  }
+  .table-stack tr {
+    display: block;
+    border: 1px solid var(--border);
+    border-radius: 0.875rem;
+    background: var(--surface);
+    padding: 0.125rem 0.875rem;
+  }
+  .table-stack td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    min-width: 0;
+    max-width: none;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: end;
+  }
+  .table-stack td:last-child {
+    border-bottom: 0;
+  }
+  .table-stack td[data-label]::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    max-width: 45%;
+    color: var(--fg-muted);
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-align: start;
+  }
+  /* Action cells (no label) align to the end; hidden cells without a label stay hidden. */
+  .table-stack td:not([data-label]) {
+    justify-content: flex-end;
+  }
+  .table-stack td.hidden:not([data-label]) {
+    display: none;
   }
 }

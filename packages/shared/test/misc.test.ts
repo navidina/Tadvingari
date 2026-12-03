@@ -100,4 +100,24 @@ describe('env', () => {
     expect(() => loadEnv({ NODE_ENV: 'production' })).toThrow(/JWT_SECRET/);
     expect(envList(' a, b ,,c')).toEqual(['a', 'b', 'c']);
   });
+
+  const prodBase = { NODE_ENV: 'production', JWT_SECRET: 'x'.repeat(40), PAYMENT_GATEWAY: 'zarinpal', ZARINPAL_SANDBOX: 'false', TRUST_PROXY: 'loopback' };
+  it('refuses free-credit payment setups in production unless ALLOW_TEST_PAYMENTS (staging)', () => {
+    expect(loadEnv(prodBase).PAYMENT_GATEWAY).toBe('zarinpal');
+    expect(() => loadEnv({ ...prodBase, PAYMENT_GATEWAY: undefined })).toThrow(/PAYMENT_GATEWAY=mock/);
+    expect(() => loadEnv({ ...prodBase, PAYMENT_GATEWAY: 'mock' })).toThrow(/PAYMENT_GATEWAY=mock/);
+    expect(() => loadEnv({ ...prodBase, ZARINPAL_SANDBOX: undefined })).toThrow(/ZARINPAL_SANDBOX/);
+    expect(loadEnv({ ...prodBase, PAYMENT_GATEWAY: 'mock', ALLOW_TEST_PAYMENTS: 'true' }).PAYMENT_GATEWAY).toBe('mock');
+    // Development and tests keep the offline defaults.
+    expect(loadEnv({}).PAYMENT_GATEWAY).toBe('mock');
+    expect(loadEnv({ NODE_ENV: 'test' }).ZARINPAL_SANDBOX).toBe(true);
+  });
+  it('parses TRUST_PROXY as proxy list / hop count and refuses trust-all in production', () => {
+    expect(loadEnv({}).TRUST_PROXY).toBe(false);
+    expect(loadEnv({ TRUST_PROXY: 'false' }).TRUST_PROXY).toBe(false);
+    expect(loadEnv({ TRUST_PROXY: 'true' }).TRUST_PROXY).toBe(true);
+    expect(loadEnv({ TRUST_PROXY: '2' }).TRUST_PROXY).toBe(2);
+    expect(loadEnv({ TRUST_PROXY: 'loopback, 10.0.0.0/8' }).TRUST_PROXY).toEqual(['loopback', '10.0.0.0/8']);
+    expect(() => loadEnv({ ...prodBase, TRUST_PROXY: 'true' })).toThrow(/TRUST_PROXY/);
+  });
 });

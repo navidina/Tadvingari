@@ -12,6 +12,7 @@ import { Modal, useFeedback } from '@/components/ui/overlay';
 import { Alert, Badge, Button, Card, CardHeader, EmptyState, Field, Input, LinkButton, PageHeader, Select, Skeleton } from '@/components/ui/primitives';
 import { cn } from '@/lib/cn';
 import type { CreatedApiKey } from '@/lib/api/teams';
+import { StackTable } from '@/components/ui/stack-table';
 
 const SCOPE_FALLBACK_FA: Record<ApiKeyScope, string> = {
   render: 'ساخت رندر',
@@ -182,7 +183,7 @@ export function DevelopersPage() {
           <Skeleton className="mt-4 h-32 w-full" />
         ) : keys.data?.items.length ? (
           <TableWrap className="mt-4">
-            <table className="w-full">
+            <StackTable>
               <thead>
                 <tr>
                   <th className={thClass}>نام</th>
@@ -237,7 +238,7 @@ export function DevelopersPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </StackTable>
           </TableWrap>
         ) : (
           <EmptyState className="mt-4" icon={<IconKey size={24} />} title="هنوز کلیدی نساخته‌اید" />

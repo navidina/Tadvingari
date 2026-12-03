@@ -1,7 +1,7 @@
 import { getEffectivePlan, getOpCostOverrides, readPricingConfig, PRICING_KEYS } from '@tadvingari/billing';
-import type { DbOrTx } from '@tadvingari/db';
+import { eq, schema, type DbOrTx } from '@tadvingari/db';
 import type { PriorityLevel } from '@tadvingari/queue';
-import { estimateTokens, PLANS, type EstimateInput, type PlanEntitlements, type PlanId, type TokenOp } from '@tadvingari/shared';
+import { AppError, estimateTokens, PLANS, type EstimateInput, type PlanEntitlements, type PlanId, type TokenOp } from '@tadvingari/shared';
 import type { JobOwner } from './owner';
 
 /** Tokens for an operation with the live per-op overrides from `pricing_config` (same formula the API reserved with). */
@@ -40,4 +40,28 @@ export async function ownerPlan(db: DbOrTx, owner: JobOwner, now: Date): Promise
 export function priorityForPlan(plan: OwnerPlan): PriorityLevel {
   if (plan.entitlements.priorityQueue) return 'high';
   return plan.plan === 'free' ? 'low' : 'normal';
+}
+
+/** Seconds of slack before a longer-than-declared file counts as under-declared (codec rounding). */
+export const DURATION_SLACK_SEC = 2;
+
+/**
+ * Throw (non-retryable, nothing charged) when the job's token hold does not cover the media's
+ * real length. The API reserves from the stored asset duration, which comes from the container
+ * header; a forged header used to buy minutes of STT / TTS / LLM work for the price of seconds.
+ * Call with the measured length before any paid provider call. Jobs without a hold are skipped.
+ */
+export async function assertReservationCovers(ctx: { runtime: { db: DbOrTx }; jobId: string; payload: { reservationId?: string | null } }, op: TokenOp, input: EstimateInput): Promise<void> {
+  if (!ctx.payload.reservationId) return;
+  const [row] = await ctx.runtime.db.select({ reserved: schema.jobs.tokensReserved }).from(schema.jobs).where(eq(schema.jobs.id, ctx.jobId)).limit(1);
+  const reserved = row?.reserved ?? 0;
+  const seconds = input.seconds !== undefined ? Math.max(0, input.seconds - DURATION_SLACK_SEC) : undefined;
+  const required = await tokensFor(ctx.runtime.db, op, { ...input, ...(seconds !== undefined ? { seconds } : {}) });
+  if (required > reserved) {
+    throw new AppError('UNSUPPORTED_MEDIA', {
+      message: `media is longer than declared: needs ${required} tokens, ${reserved} reserved`,
+      messageFa: 'مدت واقعی این فایل از مدت ثبت‌شدهٔ آن بیشتر است؛ فایل را دوباره بارگذاری کنید. توکنی از شما کسر نشد.',
+      details: { reason: 'duration_mismatch', required, reserved, seconds: input.seconds ?? null },
+    });
+  }
 }

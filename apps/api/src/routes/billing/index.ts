@@ -11,6 +11,7 @@ import {
   listSubscriptions,
   listTokenPackages,
   pricingReview,
+  acknowledgePricingReview,
   queuePriority,
   resumeSubscription,
   setPricingConfig,
@@ -29,6 +30,7 @@ import {
   type PaymentStartResponse,
 } from '@tadvingari/shared';
 import { validate } from '../../lib/validate';
+import { auditFromRequest, writeAudit } from '../../services/audit';
 import { paymentToDto, resolveBillingContext, userPhone, vatPercent } from '../wallet/context';
 
 export function subscriptionToDto(s: SubscriptionRow) {
@@ -169,7 +171,15 @@ const billingRoutes: FastifyPluginAsync = async (app) => {
     return { ...r, from: r.from.toISOString(), to: r.to.toISOString() };
   });
 
-  app.get('/admin/pricing-review', { preHandler: app.requireAdmin }, async () => pricingReview(app.db));
+  app.get('/admin/pricing-review', { preHandler: app.requireAdmin }, async () => pricingReview(app.db, app.now()));
+
+  /** Monthly review sign-off (roadmap: «نرخ‌ها ماهانه بازبینی شوند»). */
+  app.post('/admin/pricing-review/ack', { preHandler: app.requireAdmin }, async (req) => {
+    const { body } = validate(req, { body: z.object({ note: z.string().trim().max(500).optional() }).default({}) });
+    const review = await acknowledgePricingReview(app.db, { reviewedById: req.user!.id, now: app.now() });
+    await writeAudit(app.db, auditFromRequest(req, { action: 'admin.pricing_reviewed', targetType: 'pricing_config', targetId: 'pricing_last_reviewed_at', meta: { note: body.note ?? null } }));
+    return { review };
+  });
 
   app.get('/admin/pricing-history', { preHandler: app.requireAdmin }, async (req) => {
     const { query } = validate(req, { query: z.object({ key: z.string().optional(), limit: z.coerce.number().int().min(1).max(500).default(100) }) });

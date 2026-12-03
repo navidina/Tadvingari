@@ -183,6 +183,19 @@ export class LocalDiskStorage implements ObjectStorage {
     await rm(this.metaPath(key), { force: true });
   }
 
+  async copyObject(srcKey: string, destKey: string, opts: PutObjectOptions = {}): Promise<PutObjectResult> {
+    const src = this.localPath(srcKey);
+    await this.mustStat(srcKey, src);
+    const side = await this.readSidecar(srcKey);
+    return this.write(destKey, createReadStream(src), {
+      ...(side.cacheControl ? { cacheControl: side.cacheControl } : {}),
+      ...(side.filename ? { filename: side.filename } : {}),
+      ...(side.metadata ? { metadata: side.metadata } : {}),
+      ...opts,
+      ...((opts.contentType ?? side.contentType) ? { contentType: opts.contentType ?? side.contentType } : {}),
+    });
+  }
+
   async exists(key: string): Promise<boolean> {
     return (await this.stat(key)) !== null;
   }

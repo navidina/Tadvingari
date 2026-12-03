@@ -152,6 +152,14 @@ describe('createGateway', () => {
     expect(() => createGateway({ ...env, PAYMENT_GATEWAY: 'zarinpal' })).toThrow(/ZARINPAL_MERCHANT_ID/);
   });
 
+  it('refuses mock and sandbox payments in production unless explicitly allowed (staging)', () => {
+    const prod = { ...env, NODE_ENV: 'production' as const };
+    expect(() => createGateway(prod)).toThrow(/mock is not allowed in production/);
+    expect(() => createGateway({ ...prod, PAYMENT_GATEWAY: 'zarinpal', ZARINPAL_MERCHANT_ID: MERCHANT })).toThrow(/SANDBOX/);
+    expect(createGateway({ ...prod, PAYMENT_GATEWAY: 'zarinpal', ZARINPAL_MERCHANT_ID: MERCHANT, ZARINPAL_SANDBOX: false })).toBeInstanceOf(ZarinpalGateway);
+    expect(createGateway({ ...prod, ALLOW_TEST_PAYMENTS: true })).toBeInstanceOf(MockGateway);
+  });
+
   it('mock gateway redirects to the local pay page and verifies deterministically', async () => {
     const g = createGateway(env);
     const r = await g.request({ amountRial: 10_000, descriptionFa: 'x', callbackUrl: 'http://cb', orderId: 'o' });

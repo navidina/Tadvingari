@@ -30,7 +30,9 @@ const VARIANTS: Record<ButtonVariant, string> = {
   secondary: 'bg-surface-muted text-fg hover:bg-brand-100/70 dark:hover:bg-brand-900/40',
   outline: 'border border-border bg-surface text-fg hover:border-brand-300 hover:bg-surface-muted',
   ghost: 'text-fg-muted hover:bg-surface-muted hover:text-fg',
-  danger: 'bg-danger text-white hover:opacity-90',
+  // Fixed red-600, not the --danger token: in dark mode --danger is a light red for text on dark
+  // surfaces, which leaves white button text at 2.8:1.
+  danger: 'bg-red-600 text-white hover:bg-red-700',
 };
 
 const SIZES: Record<ButtonSize, string> = {

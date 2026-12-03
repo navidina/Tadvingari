@@ -1,8 +1,9 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { eq, schema } from '@tadvingari/db';
+import { eq, schema, sql } from '@tadvingari/db';
 import { PRIORITY, publishProgress } from '@tadvingari/queue';
+import { confirmJob } from '../src/services/editor/jobs';
 import { sseConfig } from '../src/services/editor/sse';
 import { createEditorTestApp, testVideo, type EditorTestApp, type EditorUser } from './editor-helpers';
 
@@ -109,17 +110,19 @@ describe('ai ops', () => {
     expect(foreign.statusCode).toBe(404);
   });
 
-  it('video_gen previews for free and reserves only on confirm', async () => {
+  it('video_gen holds the generated preview like image_gen and reserves the clip only on confirm', async () => {
     const rich = await t.createUser();
     await t.creditTokens({ userId: rich.id }, 100);
     const res = await t.app.inject({ method: 'POST', url: '/v1/ai/video_gen', headers: rich.headers, payload: { prompt: 'موج‌های دریا هنگام غروب', durationSec: 5 } });
     expect(res.statusCode).toBe(202);
-    expect(res.json().reservedTokens).toBe(0);
+    // The preview is one generated image (4 tokens), not free.
+    expect(res.json().reservedTokens).toBe(4);
     expect(res.json().estimate.tokens).toBe(40);
     const jobId = res.json().job.id as string;
     const preview = await t.queueJob('ai', jobId);
     expect(preview!.data.input).toMatchObject({ confirmed: false });
-    expect(await available(rich)).toBe(110);
+    expect(preview!.data.reservationId).toBeTruthy();
+    expect(await available(rich)).toBe(106);
 
     // Confirming before the preview is ready is a conflict.
     const early = await t.app.inject({ method: 'POST', url: `/v1/jobs/${jobId}/confirm`, headers: rich.headers });
@@ -131,7 +134,7 @@ describe('ai ops', () => {
     expect(confirm.statusCode).toBe(200);
     expect(confirm.json().reservedTokens).toBe(40);
     expect(confirm.json().job.status).toBe('queued');
-    expect(await available(rich)).toBe(70);
+    expect(await available(rich)).toBe(66);
     const final = await t.queueJob('ai', jobId);
     expect(final!.data.input).toMatchObject({ confirmed: true });
     expect(final!.data.reservationId).toBeTruthy();
@@ -139,6 +142,86 @@ describe('ai ops', () => {
     // A poor user is told up front.
     const poor = await t.app.inject({ method: 'POST', url: '/v1/ai/video_gen', headers: user.headers, payload: { prompt: 'موج‌های دریا', durationSec: 5 } });
     expect(poor.statusCode).toBe(402);
+  });
+
+  it('caps open video previews and refuses users who cannot pay preview + clip', async () => {
+    const u = await t.createUser();
+    await t.creditTokens({ userId: u.id }, 200);
+    const post = () => t.app.inject({ method: 'POST', url: '/v1/ai/video_gen', headers: u.headers, payload: { prompt: 'کوه‌های برفی', durationSec: 5 } });
+    for (let i = 0; i < 3; i += 1) expect((await post()).statusCode).toBe(202);
+    const capped = await post();
+    expect(capped.statusCode).toBe(429);
+    expect(capped.json().error.messageFa).toBeTruthy();
+    // 40 (clip) + 4 (preview) needed; 43 is not enough.
+    const poor = await t.createUser();
+    await t.creditTokens({ userId: poor.id }, 33);
+    const short = await t.app.inject({ method: 'POST', url: '/v1/ai/video_gen', headers: poor.headers, payload: { prompt: 'کوه‌های برفی', durationSec: 5 } });
+    expect(short.statusCode).toBe(402);
+    expect(short.json().error.details).toMatchObject({ required: 44, previewTokens: 4 });
+  });
+
+  it('the estimate shows the generated preview price next to the clip price', async () => {
+    const u = await t.createUser();
+    await t.creditTokens({ userId: u.id }, 33);
+    const body = { prompt: 'کوه‌های برفی', durationSec: 5 };
+    const est = await t.app.inject({ method: 'POST', url: '/v1/ai/video_gen/estimate', headers: u.headers, payload: body });
+    expect(est.statusCode).toBe(200);
+    // 10 gift + 33 = 43 available; clip 40 + preview 4 = 44 needed, same rule as the 402 on run.
+    expect(est.json()).toMatchObject({ tokens: 40, previewTokens: 4, available: 43, sufficient: false, requiresConfirmation: true });
+    const run = await t.app.inject({ method: 'POST', url: '/v1/ai/video_gen', headers: u.headers, payload: body });
+    expect(run.statusCode).toBe(402);
+    await t.creditTokens({ userId: u.id }, 1);
+    const ok = await t.app.inject({ method: 'POST', url: '/v1/ai/video_gen/estimate', headers: u.headers, payload: body });
+    expect(ok.json()).toMatchObject({ previewTokens: 4, sufficient: true });
+    const created = await t.app.inject({ method: 'POST', url: '/v1/ai/video_gen', headers: u.headers, payload: body });
+    expect(created.statusCode).toBe(202);
+    expect(created.json().reservedTokens).toBe(created.json().estimate.previewTokens);
+    // Ops without a paid preview report 0.
+    const tts = await t.app.inject({ method: 'POST', url: '/v1/ai/tts/estimate', headers: u.headers, payload: { text: 'سلام دوستان' } });
+    expect(tts.json().previewTokens).toBe(0);
+  });
+
+  it('two overlapping confirms charge once and never release the winning reservation', async () => {
+    const rich = await t.createUser();
+    await t.creditTokens({ userId: rich.id }, 100);
+    const res = await t.app.inject({ method: 'POST', url: '/v1/ai/video_gen', headers: rich.headers, payload: { prompt: 'کوه‌های برفی', durationSec: 5} });
+    expect(res.statusCode).toBe(202);
+    const jobId = res.json().job.id as string;
+    await t.db.update(schema.jobs).set({ status: 'awaiting_confirmation' }).where(eq(schema.jobs.id, jobId));
+    const before = await available(rich);
+    // Both requests loaded the row while it was still awaiting confirmation (double click).
+    const [row] = await t.db.select().from(schema.jobs).where(eq(schema.jobs.id, jobId));
+    const results = await Promise.allSettled([confirmJob(t.app, row!, rich.id), confirmJob(t.app, row!, rich.id)]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(rejected.reason).toMatchObject({ code: 'CONFLICT' });
+    const [after] = await t.db.select().from(schema.jobs).where(eq(schema.jobs.id, jobId));
+    expect(after!.status).toBe('queued');
+    const [reservation] = await t.db.select().from(schema.tokenReservations).where(eq(schema.tokenReservations.id, after!.reservationId!));
+    expect(reservation!.status).toBe('active');
+    expect(await available(rich)).toBe(before - 40);
+  });
+
+  it('a job past its commit point (outputs being stored) cannot be canceled into a refund', async () => {
+    const u = await t.createUser();
+    await t.creditTokens({ userId: u.id }, 10);
+    const res = await t.app.inject({ method: 'POST', url: '/v1/ai/tts', headers: u.headers, payload: { text: 'سلام دنیا' } });
+    expect(res.statusCode).toBe(202);
+    const jobId = res.json().job.id as string;
+    const spent = await available(u);
+    // The worker marked the job running and reached ctx.commit (jobs.input.finalizing).
+    await t.db
+      .update(schema.jobs)
+      .set({ status: 'running', input: sql`${schema.jobs.input} || '{"finalizing":true}'::jsonb` })
+      .where(eq(schema.jobs.id, jobId));
+    const cancel = await t.app.inject({ method: 'POST', url: `/v1/jobs/${jobId}/cancel`, headers: u.headers });
+    expect(cancel.statusCode).toBe(409);
+    expect(cancel.json().error.details).toMatchObject({ finalizing: true });
+    const [row] = await t.db.select().from(schema.jobs).where(eq(schema.jobs.id, jobId));
+    expect(row!.status).toBe('running');
+    const [reservation] = await t.db.select().from(schema.tokenReservations).where(eq(schema.tokenReservations.id, row!.reservationId!));
+    expect(reservation!.status).toBe('active');
+    expect(await available(u)).toBe(spent);
   });
 
   it('team viewers cannot spend the team wallet', async () => {

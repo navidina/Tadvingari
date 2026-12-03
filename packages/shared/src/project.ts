@@ -231,6 +231,12 @@ export interface AudioClip extends ClipBase {
   volume: number;
   fadeIn: number;
   fadeOut: number;
+  /**
+   * Independent audio (voice-over, narration) that silence cuts must not chop: only its start is
+   * moved onto the cut timeline and it plays in one piece. Media cut together with the footage
+   * (the original sound, a dub aligned with it) leaves this unset.
+   */
+  ignoreCuts?: boolean;
 }
 
 export interface TextClip extends ClipBase {
@@ -294,6 +300,7 @@ export const audioClipSchema: z.ZodType<AudioClip> = z.object({
   volume: volumeSchema,
   fadeIn: seconds,
   fadeOut: seconds,
+  ignoreCuts: z.boolean().optional(),
 });
 
 export const textClipSchema: z.ZodType<TextClip> = z.object({

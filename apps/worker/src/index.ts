@@ -3,7 +3,7 @@ export * from './types';
 export * from './lifecycle';
 export { JobCanceledError, WorkerShutdownError, classifyError } from './errors';
 export { createLogger, createWorkerRuntime, type CreateRuntimeInput, type RunnerBilling, type WorkerRuntimeWithBilling } from './runtime';
-export { runJob, startWorkers, DEFAULT_CANCEL_POLL_MS, type CloseOptions, type RunJobOptions, type RunningWorkers, type RunOutcome, type StartWorkersOptions } from './runner';
+export { failLostJob, lostJobBody, onQueueJobFailed, runJob, startWorkers, DEFAULT_CANCEL_POLL_MS, type CloseOptions, type RunJobOptions, type RunningWorkers, type RunOutcome, type StartWorkersOptions } from './runner';
 export { afterJob, deliverRenderWebhook, waitForPendingHooks, type FinishedJob } from './hooks';
 export {
   MAINTENANCE_EVERY,
@@ -17,6 +17,7 @@ export {
   type MaintenanceTask,
   type RunningScheduler,
 } from './scheduler';
-export { renderProjectDoc, collectRenderAssetIds, type RenderDocOptions, type RenderDocResult } from './lib/render';
+export { renderProjectDoc, renderTimeoutMs, collectRenderAssetIds, loadRenderTemplates, type RenderDocOptions, type RenderDocResult } from './lib/render';
 export { enqueueFollowUpRender, type FollowUpRender } from './lib/jobs';
 export { processors } from './processors/index';
+export { shutdownWorkers, type ShutdownParts } from './shutdown';

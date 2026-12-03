@@ -87,6 +87,7 @@ function Field({ param: p, id, value, onChange, images, disabled }: { param: Par
     case 'font':
       return (
         <select id={id} className={inputClass} value={String(value)} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+          {p.default === '' || !(FONT_FAMILIES as readonly string[]).includes(String(value)) ? <option value="">فونت پیش‌فرض پروژه</option> : null}
           {FONT_FAMILIES.map((f) => (
             <option key={f} value={f} style={{ fontFamily: f }}>
               {f === 'Vazirmatn' ? 'وزیرمتن' : f === 'Shabnam' ? 'شبنم' : f === 'Sahel' ? 'ساحل' : 'صمیم'}

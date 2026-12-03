@@ -19,7 +19,7 @@ import { Button, EmptyState, inputClass, Segmented, Spinner, useToast } from '..
 type Kind = 'music' | 'sfx';
 
 export function MusicPanel() {
-  const { api, doc, apply, playback, library, setSelection, canEdit } = useEditor();
+  const { api, doc, apply, playback, library, setSelection, canEdit, teamId } = useEditor();
   const toast = useToast();
   const [kind, setKind] = useState<Kind>('music');
   const [q, setQ] = useState('');
@@ -34,7 +34,7 @@ export function MusicPanel() {
     setError(null);
     const t = setTimeout(() => {
       api
-        .listMusic({ kind, ...(q.trim() ? { q: q.trim() } : {}) })
+        .listMusic({ kind, ...(q.trim() ? { q: q.trim() } : {}) }, { teamId })
         .then((r) => alive && setItems(r.items))
         .catch((err) => alive && setError(isApiError(err) ? err.messageFa : 'فهرست موسیقی دریافت نشد.'));
     }, 250);
@@ -42,7 +42,7 @@ export function MusicPanel() {
       alive = false;
       clearTimeout(t);
     };
-  }, [api, kind, q]);
+  }, [api, kind, q, teamId]);
 
   useEffect(() => () => audio.current?.pause(), []);
 

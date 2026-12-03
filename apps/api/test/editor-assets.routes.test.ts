@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { eq, schema } from '@tadvingari/db';
+import { eq, schema, sql } from '@tadvingari/db';
 import { createEditorTestApp, multipartBody, pathOf, testVideo, type EditorTestApp, type EditorUser } from './editor-helpers';
 
 /*
@@ -135,6 +137,24 @@ describe('asset upload flow', () => {
     expect(row!.status).toBe('failed');
   });
 
+  it('accepts a decodable image and rejects a truncated one (valid signature, no decodable data)', async () => {
+    const { stdout } = await promisify(execFile)(
+      'ffmpeg',
+      ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=0x7c3aed:s=320x240:d=1', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-'],
+      { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 },
+    );
+    const png = stdout as unknown as Buffer;
+    const ok = await t.uploadFile(user, { data: png, filename: 'ok.png', mime: 'image/png', kind: 'image' });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().asset).toMatchObject({ status: 'ready', width: 320, height: 240 });
+
+    const bad = await t.uploadFile(user, { data: png.subarray(0, 60), filename: 'truncated.png', mime: 'image/png', kind: 'image' });
+    expect(bad.statusCode).toBe(422);
+    expect(bad.json().error.code).toBe('MEDIA_UNREADABLE');
+    const [row] = await t.db.select().from(schema.assets).where(eq(schema.assets.filename, 'truncated.png'));
+    expect(row!.status).toBe('failed');
+  });
+
   it('enforces the Free plan upload length (3 minutes)', async () => {
     const long = await testVideo(181, 64, 112, { fps: 2, toneHz: 0 });
     const res = await t.uploadFile(user, { data: long, filename: 'long.mp4', mime: 'video/mp4', kind: 'video' });
@@ -147,6 +167,98 @@ describe('asset upload flow', () => {
     const res = await t.app.inject({ method: 'POST', url: '/v1/assets', headers: user.headers, payload: { kind: 'video', filename: 'big.mp4', mime: 'video/mp4', sizeBytes: 301 * 1024 * 1024 } });
     expect(res.statusCode).toBe(413);
   });
+
+  it('the signed upload URL stops working once /complete claimed the asset', async () => {
+    const init = await t.app.inject({ method: 'POST', url: '/v1/assets', headers: user.headers, payload: { kind: 'video', filename: 'swap.mp4', mime: 'video/mp4', sizeBytes: video.length } });
+    const { asset, upload } = init.json() as { asset: { id: string }; upload: { url: string; expiresAt: string } };
+    // Short-lived capability (minutes, not the generic 1 h signed-URL TTL).
+    expect(new Date(upload.expiresAt).getTime() - Date.now()).toBeLessThanOrEqual(900_000 + 5_000);
+    const mp = multipartBody({ filename: 'swap.mp4', mime: 'video/mp4', data: video });
+    expect((await t.app.inject({ method: 'POST', url: pathOf(upload.url), headers: { 'content-type': mp.contentType }, payload: mp.body })).statusCode).toBe(201);
+    const done = await t.app.inject({ method: 'POST', url: `/v1/assets/${asset.id}/complete`, headers: user.headers });
+    expect(done.json().asset.status).toBe('ready');
+
+    // Re-using the URL within its TTL (e.g. to swap in an hour-long file after pricing) is refused…
+    const other = Buffer.concat([video, video]).subarray(0, video.length);
+    other[other.length - 1] = other[other.length - 1]! ^ 0xff;
+    const mp2 = multipartBody({ filename: 'swap.mp4', mime: 'video/mp4', data: other });
+    const again = await t.app.inject({ method: 'POST', url: pathOf(upload.url), headers: { 'content-type': mp2.contentType }, payload: mp2.body });
+    expect(again.statusCode).toBe(403);
+    const raw = await t.app.inject({ method: 'PUT', url: pathOf(upload.url), headers: { 'content-type': 'video/mp4' }, payload: other });
+    expect(raw.statusCode).toBe(403);
+    // …and the validated bytes are untouched, even if the staging object were written anyway.
+    const [row] = await t.db.select().from(schema.assets).where(eq(schema.assets.id, asset.id));
+    expect((row!.meta as Record<string, unknown>).uploadKey).toBeUndefined();
+    const got = await t.app.inject({ method: 'GET', url: pathOf(done.json().asset.url) });
+    expect(got.rawPayload.equals(video)).toBe(true);
+  }, 30_000);
+
+  it('stores the real length of media whose container header under-declares it', async () => {
+    const real = await testVideo(6, 64, 112, { fps: 5 });
+    const forged = Buffer.from(real);
+    for (const tag of ['mvhd', 'mdhd']) {
+      for (let i = forged.indexOf(tag); i >= 0; i = forged.indexOf(tag, i + 4)) {
+        const base = i + 8;
+        if (forged[i + 4] === 0) forged.writeUInt32BE(forged.readUInt32BE(base + 8), base + 12); // duration = 1 s
+        else forged.writeBigUInt64BE(BigInt(forged.readUInt32BE(base + 16)), base + 20);
+      }
+    }
+    const res = await t.uploadFile(user, { data: forged, filename: 'forged.mp4', mime: 'video/mp4', kind: 'video' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().asset.durationSec).toBeGreaterThan(5.5);
+  }, 60_000);
+
+  it('rejects bytes beyond the declared size and re-checks the storage quota on /complete', async () => {
+    const declared = video.length - 100;
+    const init = await t.app.inject({ method: 'POST', url: '/v1/assets', headers: user.headers, payload: { kind: 'video', filename: 'over.mp4', mime: 'video/mp4', sizeBytes: declared } });
+    const id = init.json().asset.id as string;
+    const [row] = await t.db.select().from(schema.assets).where(eq(schema.assets.id, id));
+    // S3 presigned PUTs have no upper bound: simulate a body larger than declared landing in the bucket.
+    await t.storage.putObject((row!.meta as { uploadKey: string }).uploadKey, video);
+    const done = await t.app.inject({ method: 'POST', url: `/v1/assets/${id}/complete`, headers: user.headers });
+    expect(done.statusCode).toBe(413);
+    expect(await t.storage.exists((row!.meta as { uploadKey: string }).uploadKey)).toBe(false);
+
+    const quotaUser = await t.createUser();
+    const init2 = await t.app.inject({ method: 'POST', url: '/v1/assets', headers: quotaUser.headers, payload: { kind: 'video', filename: 'q.mp4', mime: 'video/mp4', sizeBytes: video.length } });
+    const id2 = init2.json().asset.id as string;
+    const mp = multipartBody({ filename: 'q.mp4', mime: 'video/mp4', data: video });
+    expect((await t.app.inject({ method: 'POST', url: pathOf(init2.json().upload.url), headers: { 'content-type': mp.contentType }, payload: mp.body })).statusCode).toBe(201);
+    // Meanwhile (parallel inits) the account filled up.
+    await t.db.insert(schema.assets).values({ ownerType: 'user', userId: quotaUser.id, kind: 'video', status: 'ready', source: 'upload', storageKey: `test/full-${id2}`, filename: 'full.mp4', mime: 'video/mp4', sizeBytes: 2 * 1024 ** 3 - 10 });
+    const full = await t.app.inject({ method: 'POST', url: `/v1/assets/${id2}/complete`, headers: quotaUser.headers });
+    expect(full.statusCode).toBe(402);
+    expect(full.json().error.code).toBe('QUOTA_EXCEEDED');
+  }, 30_000);
+
+  it('never leaves an asset stuck in processing (errors reset the claim; stale claims can be retaken)', async () => {
+    const init = await t.app.inject({ method: 'POST', url: '/v1/assets', headers: user.headers, payload: { kind: 'video', filename: 'stuck.mp4', mime: 'video/mp4', sizeBytes: video.length } });
+    const id = init.json().asset.id as string;
+    const mp = multipartBody({ filename: 'stuck.mp4', mime: 'video/mp4', data: video });
+    await t.app.inject({ method: 'POST', url: pathOf(init.json().upload.url), headers: { 'content-type': mp.contentType }, payload: mp.body });
+
+    const original = t.storage.copyObject.bind(t.storage);
+    t.storage.copyObject = async () => {
+      throw new Error('storage unavailable');
+    };
+    try {
+      const failed = await t.app.inject({ method: 'POST', url: `/v1/assets/${id}/complete`, headers: user.headers });
+      expect(failed.statusCode).toBe(500);
+    } finally {
+      t.storage.copyObject = original;
+    }
+    const [afterError] = await t.db.select().from(schema.assets).where(eq(schema.assets.id, id));
+    expect(afterError!.status).toBe('pending');
+
+    // An API crash mid-probe leaves 'processing' behind; after the stale window a retry takes over.
+    await t.db.update(schema.assets).set({ status: 'processing' }).where(eq(schema.assets.id, id));
+    const busy = await t.app.inject({ method: 'POST', url: `/v1/assets/${id}/complete`, headers: user.headers });
+    expect(busy.statusCode).toBe(409);
+    await t.db.execute(sql`UPDATE assets SET updated_at = now() - interval '1 hour' WHERE id = ${id}`);
+    const retaken = await t.app.inject({ method: 'POST', url: `/v1/assets/${id}/complete`, headers: user.headers });
+    expect(retaken.statusCode).toBe(200);
+    expect(retaken.json().asset.status).toBe('ready');
+  }, 30_000);
 
   it('accepts a direct authenticated multipart upload', async () => {
     const init = await t.app.inject({ method: 'POST', url: '/v1/assets', headers: user.headers, payload: { kind: 'video', filename: 'direct.mp4', mime: 'video/mp4', sizeBytes: video.length } });

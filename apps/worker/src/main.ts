@@ -5,6 +5,7 @@ import { createStorage } from '@tadvingari/storage';
 import { createLogger, createWorkerRuntime } from './runtime';
 import { startWorkers } from './runner';
 import { startScheduler } from './scheduler';
+import { shutdownWorkers } from './shutdown';
 
 const env = loadEnv(process.env);
 const log = createLogger(env);
@@ -29,9 +30,7 @@ async function shutdown(signal: string): Promise<void> {
   const force = setTimeout(() => process.exit(1), 60_000);
   force.unref();
   try {
-    await scheduler.close().catch((err: unknown) => log.warn({ err }, 'scheduler close failed'));
-    // Running jobs get 30 s to finish; the rest are re-queued (not failed, no refund needed).
-    await running.close({ graceMs: 30_000 });
+    await shutdownWorkers({ scheduler, running, log }, { graceMs: 30_000, schedulerTimeoutMs: 10_000 });
     await closeRedis(redis);
     await closeDb(db);
   } finally {

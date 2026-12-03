@@ -33,7 +33,14 @@ export function thumbnailDoc(meta: TemplateMeta, opts: { aspect: Aspect; sample?
       ...emptyProjectDoc(opts.aspect),
       duration: 3,
       background: '#2a2140',
-      captions: { styleId: meta.id, position: 'center', fontScale: 1.15, enabled: true, segments: [sampleCaptionSegment(opts.sample)] },
+      captions: {
+        styleId: meta.id,
+        position: 'center',
+        fontScale: 1.15,
+        enabled: true,
+        segments: [sampleCaptionSegment(opts.sample)],
+        ...(opts.params && Object.keys(opts.params).length ? { params: opts.params } : {}),
+      },
     };
   }
   const def = getTemplate(meta.id);
@@ -47,6 +54,7 @@ export function TemplateThumbnail({
   sample,
   className,
   active = false,
+  params,
 }: {
   meta: TemplateMeta;
   aspect: Aspect;
@@ -54,20 +62,31 @@ export function TemplateThumbnail({
   className?: string;
   /** Keep playing (e.g. the selected style). */
   active?: boolean;
+  /** Template param overrides (e.g. the project's caption style params). */
+  params?: Record<string, MotionParamValue>;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const playerRef = useRef<HyperframesPlayerElement | null>(null);
   const [visible, setVisible] = useState(false);
   const [hover, setHover] = useState(false);
   const [ready, setReady] = useState(false);
+  // Param edits (colour drags) arrive per input event; rebuild the player once they settle.
+  const paramsKey = params && Object.keys(params).length ? JSON.stringify(params) : '';
+  const [settledParams, setSettledParams] = useState(paramsKey);
+  useEffect(() => {
+    if (paramsKey === settledParams) return;
+    const t = setTimeout(() => setSettledParams(paramsKey), 350);
+    return () => clearTimeout(t);
+  }, [paramsKey, settledParams]);
   const html = useMemo(() => {
     if (!visible) return null;
     try {
-      return buildEditorPreview(thumbnailDoc(meta, { aspect, sample: sample ?? null }), { assets: {}, watermark: false }).html;
+      const p = settledParams ? (JSON.parse(settledParams) as Record<string, MotionParamValue>) : undefined;
+      return buildEditorPreview(thumbnailDoc(meta, { aspect, sample: sample ?? null, ...(p ? { params: p } : {}) }), { assets: {}, watermark: false }).html;
     } catch {
       return null;
     }
-  }, [visible, meta, aspect, sample]);
+  }, [visible, meta, aspect, sample, settledParams]);
 
   useEffect(() => {
     const el = box.current;

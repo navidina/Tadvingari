@@ -1,6 +1,8 @@
 import {
   aspectSize,
   computeContentDuration,
+  containsPersian,
+  detectDirection,
   FPS,
   projectDocSchema,
   type AudioClip,
@@ -20,6 +22,8 @@ import {
   fontStack,
   isBuiltinFont,
   sanitizeFontFamily,
+  splitWords,
+  wordsToHtml,
 } from '@tadvingari/templates/lib';
 import { effectiveTransitionDuration, isWordAnimation, textAnimationScript, transitionScript } from './animations';
 import { applyCutsToDoc } from './cuts';
@@ -57,7 +61,8 @@ const EPS = 1e-6;
  * Isomorphic: no Node APIs here — file system work lives in `@tadvingari/composer/node`.
  *
  * Throws a ZodError for an invalid document and an Error for a missing static resolver,
- * an unresolvable asset or a file asset in preview mode.
+ * an unresolvable asset, a file asset in preview mode or (render mode, see `unknownTemplates`)
+ * a motion clip whose template is unknown.
  */
 export function compileProject(input: ProjectDoc, opts: CompileOptions): CompiledProject {
   const parsed = projectDocSchema.parse(input);
@@ -122,6 +127,7 @@ class ProjectBuilder {
   }
 
   build(): CompiledProject {
+    this.registerCustomFonts();
     const placed = this.placeClips();
     let lanes = placed.lanes;
     for (const p of placed.items) this.emitClip(p);
@@ -300,9 +306,11 @@ class ProjectBuilder {
     const style = textStyleCss(c.style, fontStack(family), this.unit);
     const words = isWordAnimation(c.animation);
     const body = textBody(c.text, words);
+    // Word presets: the direction is set per line by textBody (see there), not by dir="auto".
+    const dir = words ? textDirection(c.text) : 'auto';
     const maxWidth = Math.round(this.width * 0.9);
     this.html.push(
-      `<div id="${id}" class="clip" ${this.timing(p)} style="z-index:${p.lane + 1}"><div id="${fx}" class="tv-layer"><div class="tv-text-box" style="${anchoredBoxCss(c.transform)}${opacityCss(c.transform)}max-width:${maxWidth}px;"><div id="${tx}" class="tv-text" dir="auto" lang="fa" style="${escapeAttr(style)}">${body}</div></div></div></div>`,
+      `<div id="${id}" class="clip" ${this.timing(p)} style="z-index:${p.lane + 1}"><div id="${fx}" class="tv-layer"><div class="tv-text-box" style="${anchoredBoxCss(c.transform)}${opacityCss(c.transform)}max-width:${maxWidth}px;"><div id="${tx}" class="tv-text" dir="${dir}" lang="fa" style="${escapeAttr(style)}">${body}</div></div></div></div>`,
     );
     this.transitions(fx, p);
     const anim = textAnimationScript(
@@ -319,12 +327,26 @@ class ProjectBuilder {
     if (anim) this.scripts.push(anim);
   }
 
+  /** Bundle the custom font faces passed in `opts.fonts` (brand kit uploads). */
+  private registerCustomFonts(): void {
+    for (const f of this.opts.fonts ?? []) {
+      const family = sanitizeFontFamily(f.family);
+      if (!family || isBuiltinFont(family) || !f.assetId || this.customFonts.has(family)) continue;
+      try {
+        this.customFonts.set(family, this.assetSrc(f.assetId));
+      } catch (err) {
+        this.warnings.push(`font "${family}": ${(err as Error).message}; using ${DEFAULT_FONT_FAMILY}`);
+      }
+    }
+  }
+
   private textFamily(c: TextClip): string {
     const requested = sanitizeFontFamily(c.style.fontFamily) ?? DEFAULT_FONT_FAMILY;
     if (isBuiltinFont(requested)) {
       this.families.add(requested);
       return requested;
     }
+    if (this.customFonts.has(requested)) return requested;
     if (c.style.fontAssetId) {
       if (!this.customFonts.has(requested)) {
         const src = this.assetSrc(c.style.fontAssetId);
@@ -369,6 +391,8 @@ class ProjectBuilder {
     const c = p.clip;
     const def = this.templateFor(c.templateId);
     if (!def) {
+      const policy = this.opts.unknownTemplates ?? (this.preview ? 'skip' : 'error');
+      if (policy === 'error') throw new Error(`motion clip ${c.id}: unknown template "${c.templateId}"`);
       this.warnings.push(`motion clip ${c.id}: unknown template "${c.templateId}"; skipped`);
       return;
     }
@@ -526,6 +550,7 @@ html,body{margin:0;padding:0;width:${W}px;height:${H}px;overflow:hidden;backgrou
 .tv-text-box{position:absolute;width:max-content;}
 .tv-text{white-space:pre-wrap;overflow-wrap:break-word;unicode-bidi:plaintext;font-kerning:normal;text-rendering:geometricPrecision;-webkit-font-smoothing:antialiased;}
 .tv-w{display:inline-block;}
+.tv-ltr{unicode-bidi:isolate;direction:ltr;}
 ${this.css.join('\n')}
 </style>
 </head>
@@ -546,18 +571,39 @@ window.__timelines[${jsLiteral(id)}] = ${TIMELINE_VAR};
   }
 }
 
-/** Text clip content: escaped, newline-preserving; word presets wrap each word in a span. */
+const RLM = '\u200f';
+const LRM = '\u200e';
+
+/** Base direction of a line of text: any Persian letter makes it RTL (else first strong char). */
+function lineDirection(line: string): 'rtl' | 'ltr' {
+  return containsPersian(line) ? 'rtl' : detectDirection(line);
+}
+
+/** Direction of the first non-empty line (the text box's own direction for word presets). */
+function textDirection(text: string): 'rtl' | 'ltr' {
+  const first = text.split(/\r\n?|\n/).find((l) => l.trim());
+  return lineDirection(first ?? '');
+}
+
+/**
+ * Text clip content: escaped, newline-preserving; word presets wrap each word in a span.
+ *
+ * Word spans are inline-blocks, which the bidi algorithm treats as neutral, so under
+ * `unicode-bidi:plaintext` a line made only of word spans would always lay out LTR (Persian words
+ * reversed). Each line therefore starts with an invisible strong mark (RLM for lines with Persian
+ * letters, LRM otherwise) that sets that line's paragraph direction, and runs of LTR words are
+ * isolated in a `dir="ltr"` span (wordsToHtml) so English phrases keep their order inside Persian.
+ */
 function textBody(text: string, wordSpans: boolean): string {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   if (!wordSpans) return lines.map((l) => escapeAttr(l)).join('<br>');
   return lines
-    .map((line) =>
-      line
-        .split(/[ \t]+/)
-        .filter(Boolean)
-        .map((w) => `<span class="tv-w">${escapeAttr(w)}</span>`)
-        .join(' '),
-    )
+    .map((line) => {
+      const words = splitWords(line);
+      if (!words.length) return '';
+      const mark = lineDirection(line) === 'rtl' ? RLM : LRM;
+      return mark + wordsToHtml(words, { wordClass: 'tv-w', ltrClass: 'tv-ltr' });
+    })
     .join('<br>');
 }
 

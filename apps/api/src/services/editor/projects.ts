@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { totalCutDuration } from '@tadvingari/composer';
 import { and, desc, eq, ilike, inArray, isNull, lt, ne, schema, sql, type DbOrTx } from '@tadvingari/db';
 import {
   AppError,
@@ -180,9 +181,14 @@ export async function assertDocForProject(db: DbOrTx, project: Pick<ProjectRow, 
   await assertDocBrandKit(db, doc, owner);
 }
 
-/** Document duration that covers every clip. */
+/**
+ * Output length of a document: the duration that covers every clip minus the removed ranges
+ * (`doc.cuts`, e.g. silence cut). Export quotes, HD token reservations, the render-quota check and
+ * `projects.duration_sec` use it, so they match what the worker renders and charges.
+ */
 export function effectiveDuration(doc: ProjectDoc): number {
-  return Math.max(doc.duration, computeContentDuration(doc));
+  const total = Math.max(doc.duration, computeContentDuration(doc));
+  return Math.max(0, total - totalCutDuration(doc.cuts, total));
 }
 
 // ---------------------------------------------------------------------------------------------

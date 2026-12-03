@@ -161,6 +161,25 @@ describe('subscriptions', () => {
     await expect(cancelSubscription(db, { subscriptionId: biz.id, owner })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
+  it('a lapsed subscription does not turn the stale plan cache into a free monthly grant', async () => {
+    for (const planId of ['pro', 'business'] as const) {
+      const u = await createUser(db);
+      const owner = { type: 'user' as const, userId: u.id };
+      const sub = await activateSubscription(db, { owner, planId, period: 'monthly', now: NOW });
+      const w = await getOrCreateWallet(db, owner);
+      // Period over, the 10-minute maintenance sweep has not run yet (cache still says the paid plan).
+      const lapsed = new Date(sub.currentPeriodEnd.getTime() + 5 * 60_000);
+      const grants = await ensureMonthlyGrants(db, { owner, now: lapsed });
+      expect(grants.filter((g) => !g.duplicate)).toHaveLength(1); // only the free plan's gift
+      const tx = await listTransactions(db, w.id, { limit: 50 });
+      expect(tx.items.some((i) => String((i.meta as Record<string, unknown> | null)?.idempotencyKey ?? '').startsWith(`monthly:${planId}:`))).toBe(false);
+      expect((await getBalance(db, w.id, { now: lapsed })).balance).toBe(10);
+      expect((await getEffectivePlan(db, { userId: u.id }, lapsed)).plan).toBe('free');
+      const [row] = await db.select().from(schema.subscriptions).where(eq(schema.subscriptions.id, sub.id));
+      expect(row!.status).toBe('expired');
+    }
+  });
+
   it('team subscriptions fund the shared team wallet', async () => {
     const u = await createUser(db);
     const teamId = await createTeam(db, u.id);

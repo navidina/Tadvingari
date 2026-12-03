@@ -264,3 +264,49 @@ test('virtualizes long timelines (only visible clips are in the DOM)', async ({ 
   await expect(page.locator('[data-clip-id="stress-399"]')).toHaveCount(1);
   await expect(page.locator('[data-clip-id="stress-0"]')).toHaveCount(0);
 });
+
+const headerOrder = (page: Page) => page.locator('[data-track-header]').evaluateAll((els) => els.map((e) => e.getAttribute('data-track-header')));
+
+test('reorders tracks by dragging the grip, with undo, and with ↑/↓ on the grip', async ({ page }) => {
+  const initial = await headerOrder(page);
+  expect(initial.at(-1)).toBe('trk-audio');
+  const grip = page.locator('[data-track-grip="trk-audio"]');
+  const g = (await grip.boundingBox())!;
+  const top = (await page.locator(`[data-track-header="${initial[0]}"]`).boundingBox())!;
+  await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+  await page.mouse.down();
+  for (let i = 1; i <= 12; i++) {
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2 + ((top.y + 10 - (g.y + g.height / 2)) * i) / 12);
+    await page.waitForTimeout(16);
+  }
+  await expect(page.getByTestId('track-drop-indicator')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByTestId('track-drop-indicator')).toHaveCount(0);
+  expect(await headerOrder(page)).toEqual(['trk-audio', ...initial.slice(0, -1)]);
+  // The clips moved with their track.
+  await expect(lane(page, 'trk-audio').locator('[data-clip-id="clip-music"]')).toBeVisible();
+
+  await page.keyboard.press('Control+z');
+  await expect.poll(() => headerOrder(page)).toEqual(initial);
+
+  // Keyboard: the text track one row down (behind the image track), then back up.
+  const textGrip = page.locator('[data-track-grip="trk-text"]');
+  await textGrip.focus();
+  await page.keyboard.press('ArrowDown');
+  const i = initial.indexOf('trk-text');
+  const swapped = [...initial];
+  [swapped[i], swapped[i + 1]] = [swapped[i + 1]!, swapped[i]!];
+  await expect.poll(() => headerOrder(page)).toEqual(swapped);
+  await expect(textGrip).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(() => headerOrder(page)).toEqual(initial);
+
+  // Escape cancels a drag.
+  const v = (await page.locator('[data-track-grip="trk-video"]').boundingBox())!;
+  await page.mouse.move(v.x + v.width / 2, v.y + v.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(v.x + v.width / 2, v.y - 60, { steps: 6 });
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  expect(await headerOrder(page)).toEqual(initial);
+});

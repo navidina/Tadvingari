@@ -14,6 +14,7 @@ export {
   countLines,
   defineCaptionStyle,
   groupCaptionWords,
+  groupDirection,
   sampleCaptionSegments,
   SAMPLE_CAPTION_TEXT,
   type CaptionEnv,

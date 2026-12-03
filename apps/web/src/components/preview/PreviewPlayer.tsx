@@ -22,6 +22,7 @@ import {
   type PlayerReadyDetail,
   type PlayerTimeDetail,
   type PreviewAssetMap,
+  type PreviewBrandKit,
 } from '@/lib/preview';
 import type { PlaybackStore } from './playback-store';
 
@@ -29,13 +30,15 @@ export interface PreviewPlayerProps {
   doc: ProjectDoc;
   assets: PreviewAssetMap;
   watermark: boolean;
+  /** The project's brand kit: logo overlay + brand colours/fonts, as the export applies them. */
+  brandKit?: PreviewBrandKit | null;
   store: PlaybackStore;
   className?: string;
   /** Max time to wait for asset URLs before compiling with placeholders (ms). */
   assetWaitMs?: number;
 }
 
-export function PreviewPlayer({ doc, assets, watermark, store, className, assetWaitMs = 2500 }: PreviewPlayerProps) {
+export function PreviewPlayer({ doc, assets, watermark, brandKit = null, store, className, assetWaitMs = 2500 }: PreviewPlayerProps) {
   const host = useRef<HTMLDivElement>(null);
   const playerRef = useRef<HyperframesPlayerElement | null>(null);
   const [scriptReady, setScriptReady] = useState(false);
@@ -47,7 +50,7 @@ export function PreviewPlayer({ doc, assets, watermark, store, className, assetW
   cutsRef.current = doc.cuts;
   const resume = useRef<{ time: number; playing: boolean } | null>(null);
 
-  const missing = useMemo(() => missingAssetIds(doc, assets).length, [doc, assets]);
+  const missing = useMemo(() => missingAssetIds(doc, assets, brandKit).length, [doc, assets, brandKit]);
   const [waitedOut, setWaitedOut] = useState(false);
   useEffect(() => {
     if (!missing) return;
@@ -72,7 +75,7 @@ export function PreviewPlayer({ doc, assets, watermark, store, className, assetW
     if (missing && !waitedOut) return;
     const t = setTimeout(() => {
       try {
-        const preview = buildEditorPreview(doc, { assets, watermark });
+        const preview = buildEditorPreview(doc, { assets, watermark, brandKit });
         setCompileError(null);
         setHtml((prev) => (prev === preview.html ? prev : preview.html));
       } catch (err) {
@@ -82,7 +85,7 @@ export function PreviewPlayer({ doc, assets, watermark, store, className, assetW
     return () => clearTimeout(t);
     // `html` only decides the debounce of the first compile.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, assets, watermark, missing, waitedOut]);
+  }, [doc, assets, watermark, brandKit, missing, waitedOut]);
 
   // Create the player element once the script is ready.
   useEffect(() => {

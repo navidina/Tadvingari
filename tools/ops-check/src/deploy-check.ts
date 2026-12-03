@@ -36,9 +36,18 @@ export const EXTRA_ENV = new Set([
   'WHISPER_MODEL',
   'WHISPER_DEVICE',
   'WHISPER_COMPUTE_TYPE',
+  // services/tts-piper
+  'PIPER_VOICES_DIR',
+  'PIPER_PRELOAD',
   // Node runtime
   'NODE_OPTIONS',
 ]);
+
+/**
+ * Manifests kustomization.yaml deliberately leaves out: the secrets template, the migration Job
+ * (applied before each rollout) and opt-in components (self-hosted TTS, enabled with TTS_PROVIDER=http).
+ */
+export const UNLISTED_MANIFESTS = new Set(['secrets.example.yaml', 'migrate-job.yaml', 'tts-piper.yaml']);
 
 export function knownEnvNames(): Set<string> {
   return new Set([...Object.keys(envSchema.shape), ...EXTRA_ENV]);
@@ -233,7 +242,7 @@ export function checkK8s(manifests: Manifest[], opts: { kustomization?: string; 
     const listed = new Set(arr(k.resources).map(String));
     const files = new Set(manifests.map((m) => m.file));
     for (const f of files) {
-      if (f === 'secrets.example.yaml' || f === 'migrate-job.yaml') continue;
+      if (UNLISTED_MANIFESTS.has(f)) continue;
       if (!listed.has(f)) problems.push(`kustomization.yaml does not list ${f}`);
     }
     for (const f of listed) if (!files.has(f)) problems.push(`kustomization.yaml lists missing ${f}`);

@@ -11,7 +11,8 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "120"
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    # Real client IP from the CDN (restrict to ArvanCloud ranges in the controller config).
+    # Real client IP from the CDN. REQUIRED: set the controller ConfigMap `proxy-real-ip-cidr` to the
+    # ArvanCloud edge ranges (its default 0.0.0.0/0 would let any client choose its X-Forwarded-For).
     nginx.ingress.kubernetes.io/use-forwarded-headers: "true"
 spec:
   ingressClassName: nginx

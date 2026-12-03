@@ -10,6 +10,7 @@ import { IconBuilding, IconChart, IconCoin, IconFlag, IconRefresh, IconUsers } f
 import { TableWrap, tdClass, thClass } from '@/components/ui/misc';
 import { Alert, Badge, Button, Card, CardHeader, PageHeader, Skeleton, StatCard } from '@/components/ui/primitives';
 import { cn } from '@/lib/cn';
+import { StackTable } from '@/components/ui/stack-table';
 
 function Target({ value }: { value: number | string | null | undefined }) {
   if (value === null || value === undefined) return null;
@@ -51,7 +52,7 @@ export function KpiPage() {
         />
         <StatCard label="ماندگاری هفتهٔ دوم" value={k?.week2Retention.latest ? `${faNum(k.week2Retention.latest.week2RetentionPct, 1)}٪` : '—'} tone="neutral" hint={k?.week2Retention.latest ? `کوهورت ${weekLabel(k.week2Retention.latest.cohortWeek)}` : undefined} />
         <StatCard label="مشتری کسب‌وکار" value={k ? faNum(k.businessCustomers.businessCustomers) : '…'} icon={<IconBuilding size={18} />} hint={k ? `${faNum(k.businessCustomers.apiActiveTeams)} تیم فعال در API` : undefined} />
-        <StatCard label="لیست انتظار" value={k ? faNum(k.waitlist.waitlistEntries) : '…'} tone="accent" hint={k ? `${faNum(k.waitlist.waitlistLast7d)} در ۷ روز · ${faNum(k.waitlist.waitlistConverted)} تبدیل‌شده` : undefined} />
+        <StatCard label="لیست انتظار" value={k ? faNum(k.waitlist.waitlistEntries) : '…'} tone="accent" hint={k ? `${faNum(k.waitlist.waitlistLast7d)} در ۷ روز · ${faNum(k.waitlist.waitlistConverted)} تبدیل‌شده · ${faNum(k.waitlist.presaleIntent ?? 0)} آمادهٔ پیش‌خرید` : undefined} />
         <StatCard label="گزارش‌های باز" value={summary.data ? faNum(summary.data.reports.open ?? 0) : '…'} icon={<IconFlag size={18} />} tone="neutral" hint={summary.data ? `${faNum(summary.data.jobs.queued)} کار در صف` : undefined} />
       </div>
 
@@ -113,7 +114,7 @@ export function KpiPage() {
           <CardHeader title="حاشیهٔ سود به تفکیک عملیات" description={k ? `درآمد ${toman(k.aiGrossMargin.revenueRial)} · هزینه ${toman(k.aiGrossMargin.costRial)}` : undefined} />
           {k?.aiGrossMargin.byType.length ? (
             <TableWrap className="mt-3">
-              <table className="w-full">
+              <StackTable>
                 <thead>
                   <tr>
                     <th className={thClass}>عملیات</th>
@@ -134,7 +135,7 @@ export function KpiPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </StackTable>
             </TableWrap>
           ) : (
             <p className="mt-3 text-sm text-fg-muted">هنوز کار هوش مصنوعی‌ای در این بازه انجام نشده است.</p>
@@ -147,7 +148,7 @@ export function KpiPage() {
           <CardHeader title="ماندگاری کوهورت‌ها (هفتهٔ دوم)" />
           {k?.week2Retention.cohorts.length ? (
             <TableWrap className="mt-3">
-              <table className="w-full">
+              <StackTable>
                 <thead>
                   <tr>
                     <th className={thClass}>هفتهٔ ثبت‌نام</th>
@@ -166,7 +167,7 @@ export function KpiPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </StackTable>
             </TableWrap>
           ) : (
             <p className="mt-3 text-sm text-fg-muted">دادهٔ کافی برای کوهورت وجود ندارد.</p>

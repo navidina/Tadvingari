@@ -5,7 +5,7 @@
 #   docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile monitoring up -d
 #
 # Services: postgres, redis, minio (+ bucket init), migrate (one-shot), api, worker-render,
-# worker-ai, web, stt-whisper; profile "monitoring": metrics-exporter.
+# worker-ai, web, stt-whisper; profile "monitoring": metrics-exporter; profile "tts": tts-piper.
 # Required variables fail fast (`${VAR:?...}`), so `docker compose config` refuses an incomplete env.
 # Kubernetes manifests for the autoscaled production setup live in deploy/k8s/.
 
@@ -20,7 +20,8 @@ x-node-env: &node-env
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL (public API URL)}
   WEB_BASE_URL: ${WEB_BASE_URL:?set WEB_BASE_URL (public web URL)}
   CORS_ORIGINS: ${WEB_BASE_URL}
-  TRUST_PROXY: "true"
+  # Only the host nginx (loopback / docker bridge) may set X-Forwarded-For; `true` is refused in production.
+  TRUST_PROXY: ${TRUST_PROXY:-loopback,uniquelocal}
   JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (>= 32 random chars)}
   ADMIN_PHONES: ${ADMIN_PHONES:-}
   STORAGE_DRIVER: s3
@@ -35,9 +36,12 @@ x-node-env: &node-env
   KAVENEGAR_API_KEY: ${KAVENEGAR_API_KEY:-}
   KAVENEGAR_OTP_TEMPLATE: ${KAVENEGAR_OTP_TEMPLATE:-tadvingari-otp}
   KAVENEGAR_SENDER: ${KAVENEGAR_SENDER:-}
-  PAYMENT_GATEWAY: ${PAYMENT_GATEWAY:-mock}
+  # mock / sandbox credit tokens without money: refused with NODE_ENV=production unless
+  # ALLOW_TEST_PAYMENTS=true (staging only).
+  PAYMENT_GATEWAY: ${PAYMENT_GATEWAY:-zarinpal}
   ZARINPAL_MERCHANT_ID: ${ZARINPAL_MERCHANT_ID:-}
-  ZARINPAL_SANDBOX: ${ZARINPAL_SANDBOX:-true}
+  ZARINPAL_SANDBOX: ${ZARINPAL_SANDBOX:-false}
+  ALLOW_TEST_PAYMENTS: ${ALLOW_TEST_PAYMENTS:-false}
   PAYMENT_CALLBACK_URL: ${PUBLIC_BASE_URL}/v1/payments/callback
   VAT_PERCENT: ${VAT_PERCENT:-10}
   SELLER_LEGAL_NAME: ${SELLER_LEGAL_NAME:-تدوین‌گر}
@@ -285,6 +289,30 @@ services:
           memory: 4g
     logging: *logging
 
+  tts-piper:
+    # Self-hosted Persian TTS (Piper voices, services/tts-piper). Opt-in: `--profile tts`, then set
+    # TTS_PROVIDER=http and TTS_BASE_URL=http://tts-piper:8002. Voice files live in `pipervoices`
+    # (pre-load them like the STT model; services/tts-piper/README.md, "Voices").
+    profiles: ["tts"]
+    image: ${REGISTRY:-tadvingari}/tts-piper:${IMAGE_TAG:-latest}
+    build:
+      context: ../services/tts-piper
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      PIPER_VOICES_DIR: /models
+      PIPER_PRELOAD: ${PIPER_PRELOAD:-fa-mina}
+      TTS_API_KEY: ${TTS_API_KEY:-}
+      PORT: "8002"
+    volumes:
+      - pipervoices:/models
+    deploy:
+      resources:
+        limits:
+          cpus: "${PIPER_CPUS:-2}"
+          memory: 2g
+    logging: *logging
+
   metrics-exporter:
     # Prometheus exporter: BullMQ queue depth (KEDA input) + render/AI cost and margin metrics.
     profiles: ["monitoring"]
@@ -315,3 +343,4 @@ volumes:
   renderwork:
   aiwork:
   whispermodels:
+  pipervoices:

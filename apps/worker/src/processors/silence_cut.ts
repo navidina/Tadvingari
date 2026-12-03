@@ -3,7 +3,7 @@ import { AppError, type CaptionSegment, type CutRange } from '@tadvingari/shared
 import { assetFile, loadAsset } from '../lib/assets';
 import { tokensFor } from '../lib/billing';
 import { ownerOf } from '../lib/owner';
-import { loadProject, updateProjectDoc } from '../lib/projects';
+import { loadProject, loadVersion, updateProjectDoc } from '../lib/projects';
 import { clipsForAsset, mapRangeToTimeline, mergeRanges } from '../lib/timeline';
 import { latestTranscript } from '../lib/transcript';
 import type { JobProcessor } from '../types';
@@ -37,6 +37,13 @@ export function transcriptPauses(segments: readonly CaptionSegment[], durationSe
   return out;
 }
 
+function assetNotInProject(assetId: string, projectId: string): AppError {
+  return new AppError('VALIDATION_ERROR', {
+    messageFa: 'این فایل در تایم‌لاین پروژه استفاده نشده است؛ برش سکوت را روی فایلی از همین پروژه اجرا کنید.',
+    details: { reason: 'asset_not_in_project', assetId, projectId },
+  });
+}
+
 /**
  * `silence_cut` job: find silent ranges with ffmpeg `silencedetect` plus pauses between transcript
  * words (when the asset has a transcript), keep `paddingSec` of air next to speech, and write the
@@ -48,6 +55,12 @@ export const processSilenceCut: JobProcessor<'silence_cut'> = async (ctx) => {
   const owner = ownerOf(ctx.payload);
   const asset = await loadAsset(runtime.db, owner, input.assetId, ['video', 'audio']);
   const project = input.projectId ? await loadProject(runtime.db, owner, input.projectId) : null;
+  if (project) {
+    // Cuts are media ranges of THIS asset mapped through its clips; on a project that does not use
+    // the asset they would land on the timeline as raw media times and chop unrelated content.
+    const { doc } = await loadVersion(runtime.db, project);
+    if (!clipsForAsset(doc, asset.id).length) throw assetNotInProject(asset.id, project.id);
+  }
   await ctx.progress(3, 'در حال دریافت فایل');
   const file = await assetFile(runtime.storage, asset, await ctx.workDir());
   const info = await probe(file, { signal: ctx.signal }).catch((err: unknown) => {
@@ -72,12 +85,18 @@ export const processSilenceCut: JobProcessor<'silence_cut'> = async (ctx) => {
   let cuts: CutRange[] = mediaCuts;
   let versionId: string | undefined;
   if (project) {
-    await ctx.progress(80, 'در حال اعمال برش‌ها روی پروژه');
+    await ctx.commit(80, 'در حال اعمال برش‌ها روی پروژه');
     const saved = await updateProjectDoc(runtime.db, owner, project.id, 'برش خودکار سکوت', (doc) => {
       const clips = clipsForAsset(doc, asset.id);
-      const timelineCuts = clips.length ? mediaCuts.flatMap((c) => mapRangeToTimeline(clips, c)) : mediaCuts;
-      cuts = mergeRanges(timelineCuts);
-      return { ...doc, cuts: mergeRanges([...(doc.cuts ?? []), ...cuts]) };
+      if (!clips.length) throw assetNotInProject(asset.id, project.id);
+      cuts = mergeRanges(mediaCuts.flatMap((c) => mapRangeToTimeline(clips, c)));
+      // Cutting this very file's silences: its clips must follow the cuts even if they were
+      // added as an uncut voice-over.
+      const tracks = doc.tracks.map((t) => ({
+        ...t,
+        clips: t.clips.map((c) => (c.kind === 'audio' && c.assetId === asset.id && c.ignoreCuts ? { ...c, ignoreCuts: false } : c)),
+      }));
+      return { ...doc, tracks, cuts: mergeRanges([...(doc.cuts ?? []), ...cuts]) };
     });
     versionId = saved.versionId;
   }

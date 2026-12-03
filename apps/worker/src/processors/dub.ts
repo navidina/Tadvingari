@@ -1,16 +1,23 @@
 import path from 'node:path';
 import { normalizePersian, segmentText, translateSegments } from '@tadvingari/ai';
-import { mixAudio, probe, type MixInput } from '@tadvingari/renderer';
-import { AppError } from '@tadvingari/shared';
+import { mixAudio, probeMeasured, type MixInput } from '@tadvingari/renderer';
+import type { DbOrTx } from '@tadvingari/db';
+import { AppError, type CutRange } from '@tadvingari/shared';
 import { assetFile, loadAsset, storeAsset } from '../lib/assets';
-import { sumUsd, tokensFor } from '../lib/billing';
+import { assertReservationCovers, sumUsd, tokensFor } from '../lib/billing';
 import { audioClip, track } from '../lib/doc';
 import { fitAudioToSlot, silentWav, toM4a, writeBytes } from '../lib/media';
 import { ownerOf } from '../lib/owner';
-import { loadProject, updateProjectDoc } from '../lib/projects';
-import { clipsForAsset, mapSegmentsToTimeline, withCaptions } from '../lib/timeline';
+import { loadProject, loadVersion, updateProjectDoc, type ProjectRow } from '../lib/projects';
+import { clipsForAsset, dubSlot, mapSegmentsToTimeline, mapTimelineRangesToMedia, withCaptions } from '../lib/timeline';
 import { ensureTranscript, saveTranscript } from '../lib/transcript';
 import type { JobProcessor } from '../types';
+
+async function projectMediaCuts(db: DbOrTx, project: ProjectRow, assetId: string): Promise<CutRange[]> {
+  const { doc } = await loadVersion(db, project);
+  if (!doc.cuts?.length) return [];
+  return mapTimelineRangesToMedia(clipsForAsset(doc, assetId), doc.cuts);
+}
 
 /** Volume the original speech is ducked to under the dub. */
 export const DUCK_VOLUME = 0.15;
@@ -30,9 +37,15 @@ export const processDub: JobProcessor<'dub'> = async (ctx) => {
   const project = input.projectId ? await loadProject(runtime.db, owner, input.projectId) : null;
   const dir = await ctx.workDir();
   const file = await assetFile(runtime.storage, asset, dir);
-  const info = await probe(file, { signal: ctx.signal });
+  // Measured length (packets), not just the container header the upload declared.
+  const info = await probeMeasured(file, { signal: ctx.signal });
   if (!info.hasAudio) throw new AppError('UNSUPPORTED_MEDIA', { messageFa: 'این فایل صدا ندارد؛ دوبله فقط روی فایل‌های گفتاری انجام می‌شود.' });
   const duration = info.durationSec;
+  await assertReservationCovers(ctx, 'dub', { seconds: duration });
+
+  // Silence cuts already on the project, as media ranges of this file: dubbed lines are fitted
+  // between them (a cut inside a line's slot would otherwise chop the line).
+  const mediaCuts = project ? await projectMediaCuts(runtime.db, project, asset.id) : [];
 
   const transcript = await ensureTranscript(ctx, asset, async () => file, {
     language: input.sourceLanguage,
@@ -59,10 +72,10 @@ export const processDub: JobProcessor<'dub'> = async (ctx) => {
     ttsProvider ??= res.provider;
     costs.push(res.costUsd);
     const rawFile = await writeBytes(dir, `dub-raw-${i}`, res.audio, res.mime);
-    const next = translated.segments[i + 1]?.start ?? duration;
-    const slot = Math.max(0.3, Math.min(next, duration) - seg.start);
+    const next = Math.min(translated.segments[i + 1]?.start ?? duration, duration);
+    const { start, slot } = dubSlot(seg.start, next, mediaCuts);
     const fit = await fitAudioToSlot(rawFile, path.join(dir, `dub-fit-${i}.wav`), slot, ctx.signal);
-    lines.push({ file: fit.file, delaySec: seg.start });
+    lines.push({ file: fit.file, delaySec: start });
   }
   if (!lines.length) throw new AppError('PROVIDER_ERROR', { messageFa: 'ساخت صدای دوبله ناموفق بود.' });
 
@@ -70,6 +83,7 @@ export const processDub: JobProcessor<'dub'> = async (ctx) => {
   const base = await silentWav(path.join(dir, 'dub-base.wav'), duration, ctx.signal);
   const mixed = await mixAudio([{ file: base }, ...lines], path.join(dir, 'dub.wav'), { durationSec: duration, signal: ctx.signal });
   const m4a = await toM4a(mixed, path.join(dir, 'dub.m4a'), ctx.signal);
+  await ctx.commit(90, 'در حال ذخیرهٔ دوبله');
   const dub = await storeAsset(runtime, {
     owner,
     kind: 'audio',

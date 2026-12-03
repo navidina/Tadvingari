@@ -168,7 +168,9 @@ describe('runner lifecycle', () => {
     await enqueueJob(redis, p, { prefix });
     const row = await waitForStatus(p.jobId, ['awaiting_confirmation']);
     expect(row.output).toMatchObject({ previewAssetId: 'preview', durationSec: 5 });
-    expect(settled.find((s) => s.id === reservationId)).toBeUndefined();
+    // A preview of the user's own media is free: the hold is settled at 0 (fully released).
+    expect(settled.find((s) => s.id === reservationId)?.amount ?? 0).toBe(0);
+    expect(row.reservationId).toBeNull();
   });
 
   it('skips canceled jobs and releases their reservation', async () => {

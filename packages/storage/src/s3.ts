@@ -5,6 +5,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { randomBytes } from 'node:crypto';
 import {
+  CopyObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -150,12 +151,23 @@ export class S3Storage implements ObjectStorage {
   async getSignedUploadUrl(key: string, opts: SignedUploadOptions): Promise<SignedUpload> {
     this.check(key);
     const expiresIn = Math.max(1, Math.floor(opts.expiresInSec ?? this.ttl));
-    const url = await getSignedUrl(this.client, new PutObjectCommand({ Bucket: this.bucket, Key: key, ContentType: opts.contentType }), {
-      expiresIn,
-      // content-type must be sent exactly as signed
-      signableHeaders: new Set(['content-type']),
-    });
-    return { method: 'PUT', url, headers: { 'content-type': opts.contentType }, expiresAt: new Date(Date.now() + expiresIn * 1000) };
+    const exact = opts.contentLength !== undefined && Number.isInteger(opts.contentLength) && opts.contentLength > 0 ? opts.contentLength : undefined;
+    const url = await getSignedUrl(
+      this.client,
+      new PutObjectCommand({ Bucket: this.bucket, Key: key, ContentType: opts.contentType, ...(exact !== undefined ? { ContentLength: exact } : {}) }),
+      {
+        expiresIn,
+        // content-type (and the declared size) must be sent exactly as signed: a presigned PUT
+        // cannot carry an upper bound, so the exact declared length is what bounds the body.
+        signableHeaders: new Set(exact !== undefined ? ['content-type', 'content-length'] : ['content-type']),
+      },
+    );
+    return {
+      method: 'PUT',
+      url,
+      headers: { 'content-type': opts.contentType, ...(exact !== undefined ? { 'content-length': String(exact) } : {}) },
+      expiresAt: new Date(Date.now() + expiresIn * 1000),
+    };
   }
 
   async getSignedDownloadUrl(key: string, opts: SignedDownloadOptions = {}): Promise<string> {
@@ -181,6 +193,35 @@ export class S3Storage implements ObjectStorage {
     } catch (err) {
       const mapped = mapError(err, key);
       if (mapped.code !== 'not_found') throw mapped;
+    }
+  }
+
+  async copyObject(srcKey: string, destKey: string, opts: PutObjectOptions = {}): Promise<PutObjectResult> {
+    this.check(srcKey);
+    this.check(destKey);
+    const replace = opts.contentType || opts.cacheControl || opts.filename || opts.metadata;
+    try {
+      const res = await this.client.send(
+        new CopyObjectCommand({
+          Bucket: this.bucket,
+          Key: destKey,
+          CopySource: `${this.bucket}/${srcKey.split('/').map(encodeURIComponent).join('/')}`,
+          ...(replace
+            ? {
+                MetadataDirective: 'REPLACE' as const,
+                ...(opts.contentType ? { ContentType: opts.contentType } : {}),
+                ...(opts.cacheControl ? { CacheControl: opts.cacheControl } : {}),
+                ...(opts.filename ? { ContentDisposition: contentDisposition(opts.filename, 'inline') } : {}),
+                ...(opts.metadata ? { Metadata: opts.metadata } : {}),
+              }
+            : {}),
+        }),
+      );
+      const st = await this.stat(destKey);
+      const etag = res.CopyObjectResult?.ETag;
+      return { key: destKey, sizeBytes: st?.sizeBytes ?? 0, ...(etag ? { etag } : {}) };
+    } catch (err) {
+      throw mapError(err, srcKey);
     }
   }
 

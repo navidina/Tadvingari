@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage } from 'node:http';
+import { lookup } from 'node:dns/promises';
 import type { AddressInfo } from 'node:net';
+import { hostname } from 'node:os';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq, schema } from '@tadvingari/db';
 import {
@@ -250,6 +252,50 @@ describe('webhook signing & delivery', () => {
     expect(isPrivateAddress('192.168.1.1')).toBe(true);
     expect(isPrivateAddress('169.254.169.254')).toBe(true);
     expect(isPrivateAddress('8.8.8.8')).toBe(false);
+  });
+
+  it('blocks IPv4-mapped / -compatible IPv6 literals in every spelling (SSRF)', () => {
+    for (const raw of [
+      'https://[::ffff:127.0.0.1]/hook', // WHATWG URL rewrites to [::ffff:7f00:1]
+      'https://[::ffff:7f00:1]/hook',
+      'https://[::ffff:a9fe:a9fe]/', // 169.254.169.254
+      'https://[::7f00:1]/',
+      'https://[::ffff:10.0.0.1]/',
+      'https://[0:0:0:0:0:ffff:7f00:1]/',
+    ]) {
+      expect(() => assertCallbackUrl(raw), raw).toThrow(WebhookUrlError);
+    }
+    expect(isPrivateAddress('::ffff:7f00:1')).toBe(true);
+    expect(isPrivateAddress('[::ffff:a9fe:a9fe]')).toBe(true);
+    expect(isPrivateAddress('::ffff:808:808')).toBe(false); // 8.8.8.8
+    expect(isPrivateAddress('2606:4700:4700::1111')).toBe(false);
+    expect(isPrivateAddress('hooks.example.com')).toBe(false);
+  });
+
+  it('checks resolved addresses at connect time by default (DNS rebinding)', async () => {
+    // The machine's own host name resolves to loopback here; the pre-check resolver is stubbed to
+    // answer public (first DNS answer), so only a connect-time check can stop the delivery.
+    const host = hostname();
+    const resolved = await lookup(host).catch(() => null);
+    if (!resolved || !isPrivateAddress(resolved.address)) return; // environment without a local host name
+    let calls = 0;
+    const server = createServer((req, res) => {
+      calls += 1;
+      req.resume();
+      res.statusCode = 204;
+      res.end();
+    });
+    await new Promise<void>((r) => server.listen(0, resolved.address, r));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const hook = prepareRenderWebhook(finishedJob(`http://${host}:${port}/hook`), 'master', null)!;
+      const r = await deliverWebhook({ ...hook, allowHttp: true, attempts: 1, resolve: async () => ['93.184.215.14'], sleep: async () => undefined });
+      expect(r.delivered).toBe(false);
+      expect(r.attempts[0]!.status).toBeNull();
+      expect(calls).toBe(0);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 
   it('refuses hosts that resolve to private addresses', async () => {

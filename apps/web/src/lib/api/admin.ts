@@ -39,7 +39,7 @@ export interface KpiReport {
     cash: { revenueRial: number; providerCostRial: number; cashGrossMargin: number | null };
   };
   businessCustomers: { businessCustomers: number; apiActiveTeams: number };
-  waitlist: { waitlistEntries: number; waitlistLast7d: number; registeredUsers: number; waitlistConverted: number; bySource: { source: string; entries: number; last7d: number }[] };
+  waitlist: { waitlistEntries: number; waitlistLast7d: number; registeredUsers: number; waitlistConverted: number; presaleIntent: number; bySource: { source: string; entries: number; last7d: number }[] };
   activationFunnel30d: { signups: number; uploaded: number; transcribed: number; exported: number; exportedFirstDay: number };
   targets: Record<string, Record<'phase0' | 'phase1' | 'phase2' | 'phase3', number | string | null>>;
 }
@@ -68,9 +68,20 @@ export interface PricingHistoryRow {
   changedAt: string;
 }
 
+/** Monthly review cadence (roadmap: «نرخ‌ها ماهانه بازبینی شوند»). */
+export interface PricingReviewStatus {
+  lastReviewedAt: string | null;
+  daysSince: number | null;
+  intervalDays: number;
+  due: boolean;
+  dueAt: string | null;
+  opsBelowTarget: string[];
+}
+
 export interface PricingReview {
   pricing: TokenPricing;
   target: number;
+  review: PricingReviewStatus;
   breakEvenTokenPriceRial: number;
   ops: { op: string; tokensPerUnit: number; providerUsdPerUnit: number; revenueRialPerUnit: number; costRialPerUnit: number; margin: number; meetsTarget: boolean; minTokensForTarget: number }[];
   packages: TokenPackageDto[];
@@ -175,6 +186,7 @@ export function createAdminApi(client: ApiClient) {
     setPricing: (key: string, value: unknown) => client.put<{ key: string; value: unknown; tokenPricing: TokenPricing; packagesRepriced: number }>(`/v1/admin/pricing/${encodeURIComponent(key)}`, { value }),
     pricingHistory: (key?: string) => client.get<{ items: PricingHistoryRow[] }>('/v1/admin/pricing/history', { key, limit: 50 }),
     pricingReview: () => client.get<PricingReview>('/v1/billing/admin/pricing-review'),
+    acknowledgePricingReview: (note?: string) => client.post<{ review: PricingReviewStatus }>('/v1/billing/admin/pricing-review/ack', note ? { note } : {}),
     users: (q: { q?: string; status?: string; role?: string; plan?: string; before?: string; limit?: number } = {}) =>
       client.get<{ items: AdminUserRow[]; nextBefore: string | null }>('/v1/admin/users', { ...q, limit: q.limit ?? 30 }),
     user: (id: string) => client.get<AdminUserDetail>(`/v1/admin/users/${encodeURIComponent(id)}`),

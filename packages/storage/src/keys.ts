@@ -22,6 +22,14 @@ export function assetOriginalKey(owner: string, assetId: string, filename: strin
   return `assets/${owner}/${assetId}/original.${extOf(filename, 'bin')}`;
 }
 
+/**
+ * Signed-upload staging key of an asset (one per upload attempt). /complete copies the bytes to
+ * `assetOriginalKey` before validating them, so the staging URL can never replace a ready asset.
+ */
+export function assetUploadKey(owner: string, assetId: string, nonce: string): string {
+  return `uploads/${owner}/${assetId}/${nonce}`;
+}
+
 export function assetThumbnailKey(owner: string, assetId: string): string {
   return `assets/${owner}/${assetId}/thumb.jpg`;
 }

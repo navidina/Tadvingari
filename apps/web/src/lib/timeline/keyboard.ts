@@ -89,6 +89,21 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return !['checkbox', 'radio', 'button', 'color', 'submit', 'reset'].includes(type);
 }
 
+export const MODAL_DIALOG_SELECTOR = '[role="dialog"][aria-modal="true"]';
+
+/**
+ * True when a modal dialog is open — the event comes from inside one, or one is in the document
+ * (focus may have fallen back to <body>). The page behind a modal is inert, so global editing
+ * shortcuts (Delete, S, Ctrl+Z, …) must not change the document there.
+ */
+export function isBehindModal(target: EventTarget | null): boolean {
+  const el = target as (Element & { ownerDocument?: Document | null }) | null;
+  if (el && typeof el.closest === 'function' && el.closest(MODAL_DIALOG_SELECTOR)) return true;
+  const doc: Pick<Document, 'querySelector'> | null =
+    el?.ownerDocument ?? (target && typeof (target as Document).querySelector === 'function' ? (target as Document) : typeof document !== 'undefined' ? document : null);
+  return !!doc?.querySelector(MODAL_DIALOG_SELECTOR);
+}
+
 /** Persian labels for the shortcut help panel. */
 export const SHORTCUT_HELP_FA: { keys: string; labelFa: string }[] = [
   { keys: 'Space', labelFa: 'پخش / توقف' },

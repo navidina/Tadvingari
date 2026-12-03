@@ -1,0 +1,27 @@
+{
+  "name": "@tadvingari/e2e-live",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Live end-to-end harness: starts api + worker + built web on random ports with a fresh seeded database and drives the whole product over HTTP and Playwright",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "run": "tsx src/run.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tadvingari/db": "workspace:*",
+    "@tadvingari/shared": "workspace:*",
+    "playwright-core": "1.65.2"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

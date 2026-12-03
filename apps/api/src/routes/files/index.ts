@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import type { Readable } from 'node:stream';
+import { and, eq, isNull, or, schema, sql } from '@tadvingari/db';
 import { AppError, type ErrorCode } from '@tadvingari/shared';
 import { isLocalDiskStorage, isStorageError, type LocalDiskStorage, type StorageErrorCode } from '@tadvingari/storage';
 
@@ -65,9 +66,31 @@ const filesRoutes: FastifyPluginAsync = async (app) => {
   app.get('/*', { exposeHeadRoute: false }, (req, reply) => download(req, reply, false));
   app.head('/*', (req, reply) => download(req, reply, true));
 
+  /**
+   * A signed upload URL is a capability for ONE pending asset: once /complete claimed it (sniffed,
+   * probed, priced from its duration) the URL must not write again, even before it expires.
+   */
+  async function assertUploadable(key: string): Promise<void> {
+    const [row] = await app.db
+      .select({ status: schema.assets.status })
+      .from(schema.assets)
+      .where(and(or(eq(schema.assets.storageKey, key), sql`${schema.assets.meta} ->> 'uploadKey' = ${key}`), isNull(schema.assets.deletedAt)))
+      .limit(1);
+    if (!row || row.status !== 'pending') {
+      throw new AppError('FORBIDDEN', { messageFa: 'این لینک آپلود دیگر معتبر نیست؛ برای فایل تازه یک آپلود جدید شروع کنید.', details: { reason: 'upload_closed' } });
+    }
+  }
+
   async function upload(req: FastifyRequest, reply: FastifyReply) {
     const storage = localStorageOf(req);
     const token = tokenOf(req);
+    let key: string;
+    try {
+      key = storage.verifyToken(token, 'put').k;
+    } catch (err) {
+      throw toAppError(err, reply);
+    }
+    await assertUploadable(key);
     let body: Readable;
     let contentType: string | undefined;
     if (req.isMultipart()) {

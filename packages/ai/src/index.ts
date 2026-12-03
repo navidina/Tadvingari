@@ -83,6 +83,7 @@ export type { ProductInfo, ProductPrice } from './product/types';
 export { extractProductFromHtml, findPersianPrices, parsePriceNumber, decodeEntities } from './product/extract';
 export { fetchProductPage, fetchHtml, ProductFetchError, toProviderError, type FetchProductOptions } from './product/fetch';
 export { assertSafeUrl, assertSafeUrlSyntax, isPrivateAddress, guardedLookup, SsrfBlockedError, type UrlGuardOptions } from './net/ssrf';
+export { guardedFetch } from './net/guarded-fetch';
 
 // media helpers
 export { encodeWav, wavDurationSec, concatWav, encodePng, pngSize, sniffImageMime } from './media/encode';

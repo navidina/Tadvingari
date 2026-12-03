@@ -111,8 +111,15 @@ export async function seedDatabase(db: DbOrTx, options: SeedOptions = {}): Promi
       { key: 'op_costs', value: {} satisfies OpCostOverrides, description: 'بازنویسی مصرف توکن عملیات‌ها' },
       { key: 'provider_usd_costs', value: DEFAULT_PROVIDER_USD_COSTS, description: 'هزینهٔ دلاری ارائه‌دهندگان' },
       { key: 'vat_percent', value: options.vatPercent ?? 10, description: 'درصد مالیات بر ارزش افزوده' },
-      { key: 'referral_reward_tokens', value: { referrer: 20, referee: 10 }, description: 'پاداش توکنی معرفی' },
       { key: 'marketplace_author_share_percent', value: 70, description: 'سهم طراح از فروش قالب' },
+      { key: 'marketplace_earning_hold_days', value: 7, description: 'روزهای نگه‌داشت درآمد طراح پیش از قابل‌برداشت شدن' },
+      { key: 'marketplace_min_payout_rial', value: 5_000_000, description: 'حداقل مبلغ درخواست تسویهٔ طراح (ریال)' },
+      { key: 'hd_export_tokens_per_minute', value: 1, description: 'توکن هر دقیقهٔ شروع‌شدهٔ خروجی ۱۰۸۰p در پلن‌های بدون آن (۰ = غیرفعال)' },
+      // Referrals / affiliates (read by apps/api services/referrals.ts with the same defaults).
+      { key: 'referral_referrer_tokens', value: 20, description: 'پاداش توکنی معرف پس از اولین پرداخت معرفی‌شده' },
+      { key: 'referral_referee_tokens', value: 5, description: 'هدیهٔ توکنی خوش‌آمد معرفی‌شده هنگام ثبت‌نام' },
+      { key: 'referral_bonus_expiry_days', value: 90, description: 'انقضای توکن‌های پاداش معرفی (روز)' },
+      { key: 'affiliate_commission_hold_days', value: 14, description: 'دورهٔ نگه‌داشت پورسانت همکاری در فروش پیش از تأیید (روز)' },
     ];
     for (const c of config) {
       const q = tx.insert(pricingConfig).values(c);

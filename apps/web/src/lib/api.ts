@@ -116,6 +116,11 @@ export interface RequestOptions {
   anonymous?: boolean;
 }
 
+/** The part of the Web Locks API (`navigator.locks`) the client uses. */
+export interface LockManagerLike {
+  request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+}
+
 export interface ApiClientOptions {
   baseUrl: string;
   tokenStore?: TokenStore;
@@ -123,6 +128,30 @@ export interface ApiClientOptions {
   now?: () => number;
   /** Called after tokens are cleared because refresh failed (e.g. redirect to /login). */
   onSessionExpired?: () => void;
+  /**
+   * Cross-tab lock for token refresh (default `navigator.locks`; null disables). Tabs share the
+   * tokens through localStorage; without a shared lock two tabs whose access tokens expire together
+   * both present the same refresh token and the server revokes the whole session as token reuse.
+   */
+  locks?: LockManagerLike | null;
+}
+
+/** Web Locks name serializing refreshes across the tabs of this origin. */
+export const REFRESH_LOCK_NAME = 'tadv.auth.refresh';
+
+function defaultLocks(): LockManagerLike | null {
+  const nav = (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator;
+  return nav?.locks && typeof nav.locks.request === 'function' ? nav.locks : null;
+}
+
+/**
+ * A failed refresh that means the session is over (rejected/revoked/expired refresh token), as
+ * opposed to a transient failure (offline, 5xx, 429 rate limit, a proxy error page during a
+ * deploy) after which the tokens must be kept.
+ */
+export function isSessionEndingError(err: unknown): boolean {
+  if (!isApiError(err)) return false;
+  return err.status === 400 || err.status === 401 || err.status === 403;
 }
 
 export function toStoredTokens(t: AuthTokens, now: number): StoredTokens {
@@ -134,7 +163,8 @@ export class ApiClient {
   readonly tokens: TokenStore;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
-  private readonly onSessionExpired?: () => void;
+  private readonly sessionExpiredListeners = new Set<() => void>();
+  private readonly locks: LockManagerLike | null;
   private refreshing: Promise<boolean> | null = null;
 
   constructor(opts: ApiClientOptions) {
@@ -142,7 +172,30 @@ export class ApiClient {
     this.tokens = opts.tokenStore ?? createBrowserTokenStore();
     this.fetchImpl = opts.fetch ?? ((...args) => globalThis.fetch(...args));
     this.now = opts.now ?? Date.now;
-    this.onSessionExpired = opts.onSessionExpired;
+    this.locks = opts.locks === undefined ? defaultLocks() : opts.locks;
+    if (opts.onSessionExpired) this.sessionExpiredListeners.add(opts.onSessionExpired);
+  }
+
+  /**
+   * Be told when the session ended because the refresh token was rejected (tokens are already
+   * cleared). The shared client is a lazy singleton, so the UI (AuthProvider, editor) subscribes
+   * here. Returns the unsubscribe function.
+   */
+  onSessionExpired(listener: () => void): () => void {
+    this.sessionExpiredListeners.add(listener);
+    return () => {
+      this.sessionExpiredListeners.delete(listener);
+    };
+  }
+
+  private notifySessionExpired(): void {
+    for (const listener of [...this.sessionExpiredListeners]) {
+      try {
+        listener();
+      } catch {
+        // a broken listener must not stop the others
+      }
+    }
   }
 
   url(path: string, query?: Record<string, QueryValue>): string {
@@ -158,11 +211,18 @@ export class ApiClient {
   }
 
   async request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+    const sentWith = opts.anonymous ? null : (this.tokens.get()?.accessToken ?? null);
     const res = await this.send(path, opts);
     if (res.ok || opts.anonymous) return this.handle<T>(res);
     const err = await toApiError(res);
     if (err.status === 401 && err.code === 'TOKEN_EXPIRED' && this.tokens.get()?.refreshToken) {
-      if (await this.refresh()) return this.handle<T>(await this.send(path, opts));
+      // Rotated meanwhile (by a concurrent request or another tab): just retry with the new token.
+      const now = this.tokens.get()?.accessToken ?? null;
+      if ((now !== null && now !== sentWith) || (await this.refresh())) return this.handle<T>(await this.send(path, opts));
+    } else if (err.status === 401 && !this.tokens.get()) {
+      // The tokens are gone (cleared by a failed refresh or a logout in another tab) while the UI
+      // still acted signed in: tell it, so it can return to the login page.
+      this.notifySessionExpired();
     }
     throw err;
   }
@@ -183,10 +243,16 @@ export class ApiClient {
     return this.request<T>(path, { ...opts, method: 'DELETE' });
   }
 
-  /** Rotate tokens with the stored refresh token. Concurrent callers share one request. */
+  /**
+   * Rotate tokens with the stored refresh token. Concurrent callers in this tab share one request;
+   * other tabs are serialized with a Web Lock, and a tab that waited finds the token another tab
+   * already rotated instead of presenting the old one again (which the server treats as reuse).
+   */
   refresh(): Promise<boolean> {
     if (!this.refreshing) {
-      this.refreshing = this.doRefresh().finally(() => {
+      const seen = this.tokens.get()?.refreshToken ?? null;
+      const run = () => this.doRefresh(seen);
+      this.refreshing = (this.locks ? this.locks.request(REFRESH_LOCK_NAME, run) : run()).finally(() => {
         this.refreshing = null;
       });
     }
@@ -205,9 +271,12 @@ export class ApiClient {
     return this.tokens.get() !== null;
   }
 
-  private async doRefresh(): Promise<boolean> {
+  /** `seen`: the refresh token stored when this refresh was asked for (before waiting for the lock). */
+  private async doRefresh(seen: string | null): Promise<boolean> {
     const current = this.tokens.get();
     if (!current) return false;
+    // Another tab rotated the tokens while we waited: use them.
+    if (seen !== null && current.refreshToken !== seen) return true;
     try {
       const res = await this.send('/v1/auth/refresh', { method: 'POST', body: { refreshToken: current.refreshToken }, anonymous: true });
       if (!res.ok) throw await toApiError(res);
@@ -215,10 +284,18 @@ export class ApiClient {
       this.setSession(next);
       return true;
     } catch (err) {
-      // Network failures keep the session (user may be offline); auth failures end it.
-      if (isApiError(err) && err.isNetworkError) return false;
+      // Offline, 5xx, 429: keep the session (transient). Only a rejected token ends it.
+      if (!isSessionEndingError(err)) return false;
+      // A tab without the lock may have stored newer tokens meanwhile.
+      const after = this.tokens.get();
+      if (after && after.refreshToken !== current.refreshToken) return true;
+      if (!after) {
+        // Signed out meanwhile (another tab).
+        this.notifySessionExpired();
+        return false;
+      }
       this.clearSession();
-      this.onSessionExpired?.();
+      this.notifySessionExpired();
       return false;
     }
   }

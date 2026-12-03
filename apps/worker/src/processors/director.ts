@@ -7,6 +7,7 @@ import { resolveBrandKit } from '../lib/brand';
 import type { DbOrTx } from '@tadvingari/db';
 import { audioClip, imageClip, motionClip, musicTrack, newDoc, pickMusic, track, videoClip, withTracks } from '../lib/doc';
 import { requireUserId, type JobOwner } from '../lib/owner';
+import { stableUuid } from '../lib/jobs';
 import { createProject, loadProject, loadVersion, updateProjectDoc } from '../lib/projects';
 import type { JobProcessor } from '../types';
 
@@ -104,7 +105,7 @@ export const processDirector: JobProcessor<'director'> = async (ctx) => {
   );
   if (res.warnings.length) ctx.log.info({ warnings: res.warnings }, 'director plan sanitized');
 
-  await ctx.progress(70, 'در حال ساخت پروژه');
+  await ctx.commit(70, 'در حال ساخت پروژه');
   const doc = await planToDoc(runtime.db, res.plan, {
     aspect: input.aspect,
     durationSec: res.durationSec,
@@ -123,7 +124,7 @@ export const processDirector: JobProcessor<'director'> = async (ctx) => {
     }));
     saved = { projectId: project.id, ...v };
   } else {
-    saved = await createProject(runtime.db, owner, { title: res.plan.title, doc, label: 'کارگردان هوشمند' });
+    saved = await createProject(runtime.db, owner, { title: res.plan.title, doc, label: 'کارگردان هوشمند', id: stableUuid(`${ctx.jobId}:project`) });
   }
 
   return {

@@ -5,13 +5,12 @@ import {
   AppError,
   defaultParams,
   PLANS,
-  templateMetaSchema,
   type MotionParamValue,
   type ParamDef,
   type PlanEntitlements,
   type TemplateMeta,
 } from '@tadvingari/shared';
-import { ALL_TEMPLATES, type TemplateDef } from '@tadvingari/templates';
+import { ALL_TEMPLATES, marketplaceTemplateDef, type TemplateDef } from '@tadvingari/templates';
 
 /*
  * Template catalog for the API: built-in templates (@tadvingari/templates) merged with approved
@@ -28,15 +27,12 @@ export interface CatalogEntry {
   marketplace?: { id: string; authorId: string; priceTokens: number; salesCount: number; previewAssetId: string | null };
 }
 
-/** Marketplace templates are packaged HTML; their fragment is the reviewed `source_html`. */
+/**
+ * Marketplace templates are packaged HTML; their fragment is the reviewed `source_html`. Shared
+ * with the render worker (`marketplaceTemplateDef`), so exports render what the catalog shows.
+ */
 function marketplaceDef(row: MarketplaceRow): TemplateDef | null {
-  const parsed = templateMetaSchema.safeParse({ ...row.meta, id: row.templateId });
-  if (!parsed.success) return null;
-  const html = row.sourceHtml ?? '';
-  return {
-    meta: parsed.data,
-    render: (ctx) => ({ html: html.replaceAll('{{instanceId}}', ctx.instanceId), css: '', script: '', fonts: ['Vazirmatn'] }),
-  };
+  return marketplaceTemplateDef(row);
 }
 
 export async function marketplaceEntries(db: DbOrTx, ids?: string[]): Promise<CatalogEntry[]> {

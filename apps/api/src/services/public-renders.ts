@@ -3,7 +3,10 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   assertTemplateAccess,
-  checkRenderQuota,
+  holdRenderQuota,
+  RENDER_QUOTA_INPUT_KEY,
+  refundRenderHold,
+  settleRenderQuota,
   getEffectivePlan,
   getExportPolicy,
   getOrCreateWallet,
@@ -255,7 +258,7 @@ async function createRenderJob(app: FastifyInstance, apiKey: AuthApiKey, body: P
   let webhookUrl: string | undefined;
   if (body.callbackUrl) {
     try {
-      webhookUrl = assertCallbackUrl(body.callbackUrl, { allowHttp: !isProd, allowPrivate: !isProd }).toString();
+      webhookUrl = assertCallbackUrl(body.callbackUrl, { allowHttp: !isProd, allowPrivate: app.env.ALLOW_PRIVATE_FETCH }).toString();
     } catch (err) {
       const reason = err instanceof WebhookUrlError ? err.message : 'invalid URL';
       throw new AppError('VALIDATION_ERROR', { messageFa: 'آدرس callbackUrl معتبر نیست (فقط https عمومی).', details: { issues: [{ path: 'callbackUrl', message: reason, code: 'invalid_url' }] } });
@@ -284,66 +287,78 @@ async function createRenderJob(app: FastifyInstance, apiKey: AuthApiKey, body: P
   const doc = createQuickVideoDoc(def.meta.id, { aspect: body.aspect, params: body.params, duration: body.durationSec });
   const duration = doc.duration;
   const policy = await getExportPolicy(app.db, eff.entitlements, body.quality, duration);
-  await checkRenderQuota(app.db, { userId, teamId: apiKey.teamId, seconds: duration, now });
-
-  const wallet = await getOrCreateWallet(app.db, { type: 'team', teamId: apiKey.teamId });
+  // Taken atomically now (concurrent requests cannot all pass a check-then-act); held on the job
+  // row and trued up / refunded by the worker.
+  const hold = await holdRenderQuota(app.db, { userId, teamId: apiKey.teamId, seconds: duration, now });
   const jobId = randomUUID();
+  const priority = queuePriority(eff.entitlements);
+  let job: typeof schema.jobs.$inferSelect;
+  let renderInput: RenderJobInput;
+  let reservationId: string | null = null;
+  let walletId: string;
+  try {
+    const wallet = await getOrCreateWallet(app.db, { type: 'team', teamId: apiKey.teamId });
+    walletId = wallet.id;
 
-  const { project, version } = await app.db.transaction(async (tx) => {
-    const [project] = await tx
-      .insert(schema.projects)
+    const { project, version } = await app.db.transaction(async (tx) => {
+      const [project] = await tx
+        .insert(schema.projects)
+        .values({
+          ownerType: 'team',
+          userId,
+          teamId: apiKey.teamId,
+          title: body.title ?? `${def.meta.nameFa} (API)`,
+          aspect: doc.aspect,
+          durationSec: duration,
+          createdAt: now,
+        })
+        .returning();
+      const [version] = await tx
+        .insert(schema.projectVersions)
+        .values({ projectId: project!.id, doc, label: 'API', autosave: false, createdById: userId, createdAt: now })
+        .returning();
+      await tx.update(schema.projects).set({ currentVersionId: version!.id }).where(eq(schema.projects.id, project!.id));
+      return { project: project!, version: version! };
+    });
+
+    renderInput = {
+      projectId: project.id,
+      versionId: version.id,
+      quality: policy.quality,
+      watermark: policy.watermark,
+      ...(webhookUrl ? { webhookUrl } : {}),
+    };
+
+    if (policy.tokens > 0) {
+      const r = await reserve(app.db, { walletId: wallet.id, amount: policy.tokens, op: 'render', jobId, userId, now });
+      reservationId = r.id;
+    }
+
+    const [row] = await app.db
+      .insert(schema.jobs)
       .values({
-        ownerType: 'team',
+        id: jobId,
+        type: 'render',
+        status: 'queued',
+        queue: 'render',
+        priority: priority === 'high' ? 1 : 10,
         userId,
         teamId: apiKey.teamId,
-        title: body.title ?? `${def.meta.nameFa} (API)`,
-        aspect: doc.aspect,
-        durationSec: duration,
+        projectId: project.id,
+        walletId: wallet.id,
+        apiKeyId: apiKey.id,
+        input: { ...renderInput, templateId: def.meta.id, durationSec: duration, ...(body.externalId ? { externalId: body.externalId } : {}), [RENDER_QUOTA_INPUT_KEY]: hold },
+        reservationId,
+        tokensReserved: policy.tokens,
         createdAt: now,
       })
       .returning();
-    const [version] = await tx
-      .insert(schema.projectVersions)
-      .values({ projectId: project!.id, doc, label: 'API', autosave: false, createdById: userId, createdAt: now })
-      .returning();
-    await tx.update(schema.projects).set({ currentVersionId: version!.id }).where(eq(schema.projects.id, project!.id));
-    return { project: project!, version: version! };
-  });
-
-  const renderInput: RenderJobInput = {
-    projectId: project.id,
-    versionId: version.id,
-    quality: policy.quality,
-    watermark: policy.watermark,
-    ...(webhookUrl ? { webhookUrl } : {}),
-  };
-
-  let reservationId: string | null = null;
-  if (policy.tokens > 0) {
-    const r = await reserve(app.db, { walletId: wallet.id, amount: policy.tokens, op: 'render', jobId, userId, now });
-    reservationId = r.id;
+    job = row!;
+  } catch (err) {
+    if (reservationId) await release(app.db, reservationId, 'job_insert_failed').catch(() => undefined);
+    await refundRenderHold(app.db, hold).catch(() => undefined);
+    throw err;
   }
-
-  const priority = queuePriority(eff.entitlements);
-  const [job] = await app.db
-    .insert(schema.jobs)
-    .values({
-      id: jobId,
-      type: 'render',
-      status: 'queued',
-      queue: 'render',
-      priority: priority === 'high' ? 1 : 10,
-      userId,
-      teamId: apiKey.teamId,
-      projectId: project.id,
-      walletId: wallet.id,
-      apiKeyId: apiKey.id,
-      input: { ...renderInput, templateId: def.meta.id, durationSec: duration, ...(body.externalId ? { externalId: body.externalId } : {}) },
-      reservationId,
-      tokensReserved: policy.tokens,
-      createdAt: now,
-    })
-    .returning();
 
   try {
     await app.enqueue(
@@ -353,8 +368,8 @@ async function createRenderJob(app: FastifyInstance, apiKey: AuthApiKey, body: P
         input: renderInput,
         userId,
         teamId: apiKey.teamId,
-        projectId: project.id,
-        walletId: wallet.id,
+        projectId: renderInput.projectId,
+        walletId,
         reservationId,
         apiKeyId: apiKey.id,
         requestedAt: now.toISOString(),
@@ -364,6 +379,7 @@ async function createRenderJob(app: FastifyInstance, apiKey: AuthApiKey, body: P
   } catch (err) {
     app.log.error({ err, jobId }, 'enqueue of public render failed');
     if (reservationId) await release(app.db, reservationId, 'enqueue_failed').catch(() => undefined);
+    await settleRenderQuota(app.db, jobId, null).catch(() => undefined);
     await app.db
       .update(schema.jobs)
       .set({ status: 'failed', error: errorBody('SERVICE_UNAVAILABLE'), finishedAt: app.now() })

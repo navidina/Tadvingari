@@ -2,7 +2,7 @@ import { lintHyperframeHtml } from '@hyperframes/lint';
 import { parseHTML } from 'linkedom';
 import { describe, expect, it } from 'vitest';
 import { ASPECTS, DEFAULT_TEXT_STYLE, DEFAULT_TRANSFORM, emptyProjectDoc, QUALITIES, type MotionClip, type ProjectDoc } from '@tadvingari/shared';
-import { TemplateRegistry } from '@tadvingari/templates';
+import { getTemplate, marketplaceTemplateDef, TemplateRegistry, templateLookupWith } from '@tadvingari/templates';
 import {
   buildPreviewDocument,
   compileProject,
@@ -253,16 +253,43 @@ describe('compileProject — structure', () => {
     expect(d.querySelectorAll('script')).toHaveLength(2); // gsap + timeline
   });
 
-  it('reports unknown motion templates and falls back for unknown caption styles', () => {
+  it('fails a render with an unknown motion template instead of exporting it blank', () => {
+    const doc = fullDoc();
+    doc.tracks[4]!.clips[0] = { ...(doc.tracks[4]!.clips[0] as MotionClip), templateId: 'mp.bought-template' };
+    expect(() => compileProjectForRender(doc, renderOpts)).toThrow(/motion clip mo1: unknown template "mp\.bought-template"/);
+    // Explicit opt-out keeps the old skip-with-warning behaviour.
+    const skipped = compileProjectForRender(doc, { ...renderOpts, unknownTemplates: 'skip' });
+    expect(skipped.warnings).toContain('motion clip mo1: unknown template "mp.bought-template"; skipped');
+  });
+
+  it('skips unknown motion templates in the preview (with a warning) and falls back for unknown caption styles', () => {
     const doc = fullDoc();
     doc.tracks[4]!.clips[0] = { ...(doc.tracks[4]!.clips[0] as MotionClip), templateId: 'motion.nope' };
     doc.captions!.styleId = 'caption.nope';
-    const p = compileProjectForRender(doc, renderOpts);
+    const p = buildPreviewDocument(doc, { quality: '720p', watermark: false, staticBaseUrl: '/hf', resolveAsset: (id) => ({ kind: 'url', url: `/media/${id}`, mime: 'video/mp4' }) });
     expect(p.warnings).toEqual([
       'motion clip mo1: unknown template "motion.nope"; skipped',
       'captions: unknown caption style "caption.nope"; using caption.classic',
     ]);
-    expect(dom(p.indexHtml).querySelector('[data-template="caption.classic"], [data-timeline-role="captions"]')).not.toBeNull();
+    expect(dom(p.html).querySelector('[data-template="caption.classic"], [data-timeline-role="captions"]')).not.toBeNull();
+    // Unknown caption styles fall back in render mode too (captions are never silently dropped).
+    const doc2 = fullDoc();
+    doc2.captions!.styleId = 'caption.nope';
+    expect(compileProjectForRender(doc2, renderOpts).warnings).toEqual(['captions: unknown caption style "caption.nope"; using caption.classic']);
+  });
+
+  it('renders templates from an injected lookup (e.g. marketplace templates)', () => {
+    const doc = fullDoc();
+    doc.tracks[4]!.clips[0] = { ...(doc.tracks[4]!.clips[0] as MotionClip), templateId: 'mp.bought-template' };
+    const def = marketplaceTemplateDef({
+      templateId: 'mp.bought-template',
+      meta: { ...getTemplate('motion.lower-third')!.meta, id: 'x' },
+      sourceHtml: '<div id="{{instanceId}}-box">قالب خریداری‌شده</div>',
+    })!;
+    const p = compileProjectForRender(doc, { ...renderOpts, templates: templateLookupWith([def]) });
+    expect(p.warnings).toEqual([]);
+    expect(p.indexHtml).toContain('قالب خریداری‌شده');
+    expect(p.indexHtml).toContain('-box">');
   });
 
   it('uses an injected template registry', () => {

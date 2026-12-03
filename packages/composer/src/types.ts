@@ -53,12 +53,30 @@ export interface CompileOptions {
    */
   resolveStatic?: (ref: StaticFileRef, projectPath: string) => ProjectFile;
   brand?: TemplateBrand;
+  /**
+   * Custom font faces to bundle (brand-kit font uploads): each `family` gets an `@font-face` whose
+   * source is `resolveAsset(assetId)`, so templates (via `brand.headingFontFamily`/`bodyFontFamily`)
+   * and text clips can use the family. Built-in family names and unsafe names are ignored.
+   */
+  fonts?: readonly CustomFontFace[];
   /** Template registry to use (defaults to the built-in registry). */
   templates?: TemplateLookup;
+  /**
+   * A motion/scene clip whose `templateId` the lookup does not know: 'error' throws (the export
+   * would otherwise silently miss content the user may have paid for), 'skip' drops the clip with a
+   * warning. Default: 'error' in render mode, 'skip' in preview mode.
+   */
+  unknownTemplates?: 'error' | 'skip';
   /** Stable composition id (defaults to 'tadvingari'). */
   compositionId?: string;
   /** Document title (defaults to the Persian product name). */
   title?: string;
+}
+
+/** A custom (uploaded) font family and the asset holding its file (woff2/woff/ttf/otf). */
+export interface CustomFontFace {
+  family: string;
+  assetId: string;
 }
 
 export interface CompiledProject {

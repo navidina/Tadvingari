@@ -25,8 +25,10 @@ import {
   findClip,
   fitZoom,
   insertClip,
+  isBehindModal,
   isEditableTarget,
   moveClips,
+  moveTrack,
   OP_LABELS_FA,
   pruneSelection,
   removeTrack,
@@ -61,9 +63,12 @@ import {
   DRAG_THRESHOLD_PX,
   HEADER_WIDTH,
   NEW_TRACK_ZONE_HEIGHT,
+  reorderIndicatorY,
+  reorderTargetRow,
   ROW_HEIGHT,
   RULER_HEIGHT,
   TAIL_SECONDS,
+  trackIndexForRow,
 } from './layout';
 import { TimelineToolbar } from './TimelineToolbar';
 import { TimeRuler } from './TimeRuler';
@@ -804,7 +809,7 @@ export function Timeline(props: TimelineProps) {
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent | ReactKeyboardEvent) => {
-      if (e.defaultPrevented || isEditableTarget(e.target)) return;
+      if (e.defaultPrevented || isEditableTarget(e.target) || isBehindModal(e.target)) return;
       // Let buttons handle Space/Enter themselves.
       if ((e.code === 'Space' || e.key === 'Enter') && (e.target as Element | null)?.closest?.('button, a, [role="menuitem"]')) return;
       const cmd = resolveShortcut(e);
@@ -834,6 +839,70 @@ export function Timeline(props: TimelineProps) {
   );
   const onToggleTrack = useCallback((trackId: string, flag: TrackFlag) => commit(setTrackFlag(latest.current.doc, trackId, flag), OP_LABELS_FA.trackFlag), [commit]);
   const onRemoveTrack = useCallback((trackId: string) => commit(removeTrack(latest.current.doc, trackId), OP_LABELS_FA.removeTrack), [commit]);
+
+  // Track reorder: drag a header's grip up/down (pointer, so touch works too) or use ↑/↓ on it.
+  const [trackDrag, setTrackDrag] = useState<{ trackId: string; fromRow: number; toRow: number } | null>(null);
+  const endTrackDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endTrackDrag.current?.(), []);
+
+  const onTrackReorderStart = useCallback(
+    (trackId: string, e: ReactPointerEvent<HTMLElement>) => {
+      if (latest.current.readOnly || e.button !== 0) return;
+      const tracks = latest.current.doc.tracks;
+      const index = tracks.findIndex((t) => t.id === trackId);
+      if (index < 0 || tracks.length < 2) return;
+      e.preventDefault();
+      e.stopPropagation();
+      endTrackDrag.current?.();
+      const count = tracks.length;
+      const fromRow = trackIndexForRow(index, count);
+      const startY = e.clientY;
+      let toRow = fromRow;
+      let started = false;
+      const onMove = (ev: PointerEvent) => {
+        if (!started && Math.abs(ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+        started = true;
+        toRow = reorderTargetRow(rowAtClientY(ev.clientY), count);
+        setTrackDrag((d) => (d && d.toRow === toRow ? d : { trackId, fromRow, toRow }));
+      };
+      const finish = (apply: boolean) => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('keydown', onKey, true);
+        endTrackDrag.current = null;
+        setTrackDrag(null);
+        if (apply && started && toRow !== fromRow) commit(moveTrack(latest.current.doc, trackId, trackIndexForRow(toRow, count)), OP_LABELS_FA.moveTrack);
+      };
+      const onUp = () => finish(true);
+      const onCancel = () => finish(false);
+      const onKey = (ev: KeyboardEvent) => {
+        if (ev.key !== 'Escape') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(false);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('keydown', onKey, true);
+      endTrackDrag.current = () => finish(false);
+    },
+    [commit, rowAtClientY],
+  );
+
+  const onTrackReorderStep = useCallback(
+    (trackId: string, step: -1 | 1) => {
+      const tracks = latest.current.doc.tracks;
+      const index = tracks.findIndex((t) => t.id === trackId);
+      if (index < 0) return;
+      // Rows run front-most first, so one row up is one index towards the end of doc.tracks.
+      if (commit(moveTrack(latest.current.doc, trackId, index - step), OP_LABELS_FA.moveTrack)) {
+        requestAnimationFrame(() => rootRef.current?.querySelector<HTMLButtonElement>(`[data-track-grip="${CSS.escape(trackId)}"]`)?.focus());
+      }
+    },
+    [commit],
+  );
 
   // ---------------------------------------------------------------------------
   // Render
@@ -949,8 +1018,19 @@ export function Timeline(props: TimelineProps) {
             {rows.map((track, row) => {
               const dropHere = drop && drop.row === row;
               return (
-                <div key={track.id} className="flex" style={{ height: ROW_HEIGHT }} data-row={row}>
-                  <TrackHeader track={track} name={trackDisplayName(displayDoc, track)} readOnly={readOnly} onToggle={onToggleTrack} onRemove={onRemoveTrack} />
+                <div key={track.id} className={cn('flex', trackDrag?.trackId === track.id && 'opacity-70')} style={{ height: ROW_HEIGHT }} data-row={row}>
+                  <TrackHeader
+                    track={track}
+                    name={trackDisplayName(displayDoc, track)}
+                    readOnly={readOnly}
+                    onToggle={onToggleTrack}
+                    onRemove={onRemoveTrack}
+                    onReorderStart={onTrackReorderStart}
+                    onReorderStep={onTrackReorderStep}
+                    dragging={trackDrag?.trackId === track.id}
+                    canMoveUp={row > 0}
+                    canMoveDown={row < rows.length - 1}
+                  />
                   <div
                     data-lane={track.id}
                     data-track-kind={track.kind}
@@ -1001,6 +1081,15 @@ export function Timeline(props: TimelineProps) {
                 </span>
               </div>
             </div>
+
+            {trackDrag && trackDrag.toRow !== trackDrag.fromRow ? (
+              <div
+                aria-hidden="true"
+                data-testid="track-drop-indicator"
+                className="pointer-events-none absolute right-0 left-0 z-30 h-0.5 -translate-y-1/2 bg-primary shadow-[0_0_0_2px_rgb(116_68_251/0.25)]"
+                style={{ top: captionRowHeight + reorderIndicatorY(trackDrag.fromRow, trackDrag.toRow) }}
+              />
+            ) : null}
 
             {/* Overlays */}
             <div

@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, plans, renderUsage, sql, subscriptions, teams, users, type DbOrTx } from '@tadvingari/db';
+import { and, desc, eq, gt, jobs, plans, renderUsage, sql, subscriptions, teams, users, type DbOrTx } from '@tadvingari/db';
 import {
   AppError,
   formatNumber,
@@ -214,4 +214,73 @@ export async function refundRenderSeconds(db: DbOrTx, input: PlanSubject & { sec
     .update(renderUsage)
     .set({ secondsUsed: sql`greatest(${renderUsage.secondsUsed} - ${sec}, 0)`, renders: sql`greatest(${renderUsage.renders} - 1, 0)` })
     .where(and(eq(renderUsage.userId, input.userId), eq(renderUsage.period, period)));
+}
+
+/**
+ * Render seconds taken from the monthly quota when a render was enqueued. Stored on the job row
+ * (`jobs.input.renderQuota`) so the worker can true it up to the real length on success and give
+ * it back on cancel / final failure (`settleRenderQuota`).
+ */
+export interface RenderQuotaHold {
+  userId: string;
+  period: string;
+  seconds: number;
+}
+
+/** `jobs.input` key of the hold; `renderQuotaSettled` marks it as already reconciled. */
+export const RENDER_QUOTA_INPUT_KEY = 'renderQuota';
+
+/** consumeRenderQuota returning the hold to store on the job row. */
+export async function holdRenderQuota(db: DbOrTx, input: PlanSubject & { seconds: number; now?: Date }): Promise<RenderQuotaHold> {
+  const q = await consumeRenderQuota(db, input);
+  return { userId: input.userId, period: q.period, seconds: Math.ceil(Math.max(0, input.seconds)) };
+}
+
+async function adjustUsage(db: DbOrTx, hold: RenderQuotaHold, deltaSec: number, dropRender: boolean): Promise<void> {
+  if (deltaSec === 0 && !dropRender) return;
+  await db
+    .update(renderUsage)
+    .set({
+      secondsUsed: sql`greatest(${renderUsage.secondsUsed} + ${deltaSec}, 0)`,
+      ...(dropRender ? { renders: sql`greatest(${renderUsage.renders} - 1, 0)` } : {}),
+    })
+    .where(and(eq(renderUsage.userId, hold.userId), eq(renderUsage.period, hold.period)));
+}
+
+/** Give a hold back that never reached a job row (insert / reservation failed). */
+export async function refundRenderHold(db: DbOrTx, hold: RenderQuotaHold): Promise<void> {
+  await adjustUsage(db, hold, -hold.seconds, true);
+}
+
+function parseHold(raw: unknown): RenderQuotaHold | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const h = raw as Record<string, unknown>;
+  if (typeof h.userId !== 'string' || typeof h.period !== 'string' || typeof h.seconds !== 'number') return null;
+  return { userId: h.userId, period: h.period, seconds: h.seconds };
+}
+
+/**
+ * Reconcile the quota hold of a render job exactly once: `actualSec` = rendered length (the
+ * hold is trued up to it), `null` = the render produced nothing (canceled / failed: the hold is
+ * refunded). Returns false when the job has no hold (or it was already reconciled).
+ */
+export async function settleRenderQuota(db: DbOrTx, jobId: string, actualSec: number | null): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(jobs)
+      .set({ input: sql`${jobs.input} || jsonb_build_object('renderQuotaSettled', true)` })
+      .where(
+        and(
+          eq(jobs.id, jobId),
+          sql`${jobs.input} ? ${RENDER_QUOTA_INPUT_KEY}`,
+          sql`coalesce((${jobs.input} ->> 'renderQuotaSettled')::boolean, false) = false`,
+        ),
+      )
+      .returning({ input: jobs.input });
+    const hold = parseHold((row?.input as Record<string, unknown> | undefined)?.[RENDER_QUOTA_INPUT_KEY]);
+    if (!hold) return false;
+    if (actualSec === null) await adjustUsage(tx, hold, -hold.seconds, true);
+    else await adjustUsage(tx, hold, Math.ceil(Math.max(0, actualSec)) - hold.seconds, false);
+    return true;
+  });
 }

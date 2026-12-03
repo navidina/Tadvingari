@@ -114,4 +114,62 @@ describe('AutosaveController', () => {
     ctl.update(initial);
     expect(ctl.snapshot.status).toBe('saved');
   });
+
+  it('rebase onto the version that caused the conflict (own AI job) clears it and saves on top', async () => {
+    // The worker saved v2 for the user's own job; the debounced autosave raced it with base v0.
+    const save = vi.fn(async (_d: ProjectDoc, base: string | null) => {
+      if (base !== 'v2') throw new ApiError(409, 'VERSION_CONFLICT', 'نسخهٔ جدیدتر', { currentVersionId: 'v2' });
+      return { versionId: 'v3' };
+    });
+    const { ctl } = setup(save);
+    const local = doc(1);
+    ctl.update(local);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ctl.snapshot).toMatchObject({ status: 'conflict', conflictVersionId: 'v2' });
+
+    // onJobDone: the job's version is now known; local edits are merged onto it.
+    const serverDoc = doc(2);
+    ctl.rebase('v2', serverDoc);
+    expect(ctl.snapshot).toMatchObject({ status: 'dirty', baseVersionId: 'v2', conflictVersionId: null, messageFa: null });
+    const merged = doc(3);
+    ctl.update(merged);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1]![0]).toBe(merged);
+    expect(save.mock.calls[1]![1]).toBe('v2');
+    expect(ctl.snapshot).toMatchObject({ status: 'saved', baseVersionId: 'v3' });
+  });
+
+  it('keeps a conflict caused by someone else when rebasing onto another version', async () => {
+    const save = vi.fn(async () => {
+      throw new ApiError(409, 'VERSION_CONFLICT', 'نسخهٔ جدیدتر', { currentVersionId: 'v7' });
+    });
+    const { ctl } = setup(save);
+    ctl.update(doc(1));
+    await vi.advanceTimersByTimeAsync(100);
+    ctl.rebase('v2', doc(2));
+    expect(ctl.snapshot).toMatchObject({ status: 'conflict', conflictVersionId: 'v7' });
+  });
+
+  it('retries on top of the rebased version when a save in flight loses to the own job', async () => {
+    let release!: () => void;
+    const save = vi.fn(async (_d: ProjectDoc, base: string | null) => {
+      if (base === 'v0') {
+        await new Promise<void>((r) => (release = r));
+        throw new ApiError(409, 'VERSION_CONFLICT', 'نسخهٔ جدیدتر', { currentVersionId: 'v2' });
+      }
+      return { versionId: 'v3' };
+    });
+    const { ctl } = setup(save);
+    ctl.update(doc(1));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ctl.snapshot.status).toBe('saving');
+    ctl.rebase('v2', doc(2));
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.snapshot.status).toBe('dirty');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(save.mock.calls[1]![1]).toBe('v2');
+    expect(ctl.snapshot).toMatchObject({ status: 'saved', baseVersionId: 'v3' });
+  });
 });

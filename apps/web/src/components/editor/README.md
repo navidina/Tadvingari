@@ -16,10 +16,12 @@ app/(editor)/editor/[projectId]/page.tsx  → ProjectEditorPage → AuthGate →
 |---|---|
 | `doc`, `apply(doc, labelFa, { coalesceKey? })` | Command stack = `useTimelineHistory` from the timeline module. Every edit is one undo step (`coalesceKey` merges bursts: typing, sliders). |
 | `undo/redo/canUndo/canRedo/undoLabel/redoLabel` | Toolbar + Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y. |
-| `save`, `flush()`, `resolveConflict('mine'\|'server')`, `retrySave()` | `AutosaveController`: debounced `PUT /v1/projects/:id/doc {doc, baseVersionId}`; 409 `VERSION_CONFLICT` → conflict dialog; network errors retry with back-off. `flush()` saves now and returns the version id (used before AI ops, aspect change, export, restore). |
+| `save`, `flush()`, `resolveConflict('mine'\|'server')`, `retrySave()` | `AutosaveController`: debounced `PUT /v1/projects/:id/doc {doc, baseVersionId}`; 409 `VERSION_CONFLICT` → conflict dialog; network errors retry with back-off. `flush()` saves now and returns the version id (used before AI ops, aspect change, export, restore). A conflict with the version the user's own AI job saved is cleared by `rebase(thatVersion)` (the edits are saved on top of it). Unsaved edits are kept in localStorage (`draft.ts`) when the session ends or the page unloads, and restored when the project is reopened on the same version. |
 | `adoptServerDoc(doc, versionId, labelFa)` | A server-made version (aspect switch, restore) becomes the new base and an undoable step. |
 | `assetUrls`, `library`, `addAssets`, `refreshLibrary` | Signed URLs for the preview (`POST /v1/assets/urls`, refreshed every 30 min). |
-| `jobs`, `trackJob(job, reserved)`, `clearJob(type)` | One tracked job per type, followed over SSE (`/v1/jobs/:id/events` via stream token, polling fallback). Finished project-mutating ops reload the project and merge into unsaved local edits. |
+| `plan`, `watermark` | Plan of the project's workspace (`editorPlan`: the team's plan for team projects), as export applies it. |
+| `brandKit` | The document's kit (`GET /v1/brandkits/:id` for `doc.brandKitId`); the preview applies its logo overlay and brand colours/fonts like the export (shared `withLogoOverlay`/`brandFromKit` from `@tadvingari/composer`). |
+| `jobs`, `trackJob(job, reserved)`, `clearJob(type)` | Running jobs are resumed on load with `GET /v1/jobs?projectId=` in the project's workspace (`x-team-id`). One tracked job per type, followed over SSE (`/v1/jobs/:id/events?streamToken=` minted by `POST /v1/jobs/:id/stream-token`, renewed up to 3 times when the stream closes early, then polling). Finished project-mutating ops reload the project and merge into unsaved local edits. |
 | `playback` | `PlaybackStore` (`components/preview/playback-store.ts`): `get()`, `usePlaybackState(store, selector)`, `controls.{play,pause,toggle,seekDoc,seekPreview}`. `docTime` is on the uncut timeline; `previewTime` is after silence cuts. |
 | `selection`, `setSelection(ids)` | Clip selection shared by panels, the timeline and the inspector. |
 
@@ -68,7 +70,7 @@ documented in `components/timeline/README.md`. The editor never reaches into its
 | `text` | `panels/TextPanel` | — |
 | `media` | `panels/MediaPanel` + `UploadDropzone` | `POST /v1/assets` → upload → `/complete`, `GET /v1/assets` |
 | `music` | `panels/MusicPanel` | `GET /v1/music` |
-| `ai` | `panels/AiPanel` (tts, director, translate/dub, bg_remove, image_gen, cover, video_gen with preview → `POST /v1/jobs/:id/confirm`) | `POST /v1/ai/:op/estimate`, `POST /v1/ai/:op`; 402 → top-up CTA (`/wallet`) |
+| `ai` | `panels/AiPanel` (tts and dub with a voice picker from `GET /v1/ai/voices` (`voices.ts`, cached per language), director, translate/dub, bg_remove, image_gen, cover, video_gen with preview → `POST /v1/jobs/:id/confirm`) | `POST /v1/ai/:op/estimate`, `POST /v1/ai/:op`; 402 → top-up CTA (`/wallet`) |
 | `clip` | `ClipInspector` from the timeline module | — |
 
 Every AI action shows its token estimate before running (`useAiOp` + `AiActionBar`).

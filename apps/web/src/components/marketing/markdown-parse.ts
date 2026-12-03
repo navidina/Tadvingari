@@ -107,3 +107,23 @@ export function mapDocHref(href: string, routes: Record<string, string>): string
   const base = file.split('/').pop() ?? '';
   return routes[base] ?? href;
 }
+
+export interface TextPart {
+  text: string;
+  /** A ‹…› blank of a draft legal text (filled in once the company is registered). */
+  placeholder: boolean;
+}
+
+/** Splits text into plain parts and ‹…› placeholders (the brackets stay part of the text). */
+export function splitPlaceholders(text: string): TextPart[] {
+  const out: TextPart[] = [];
+  const re = /‹[^›\n]*›/g;
+  let last = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m.index > last) out.push({ text: text.slice(last, m.index), placeholder: false });
+    out.push({ text: m[0], placeholder: true });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last), placeholder: false });
+  return out;
+}

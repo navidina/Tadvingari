@@ -13,6 +13,7 @@ import {
   payoutRequests,
   sql,
   templatePurchases,
+  tokenLots,
   type DbOrTx,
 } from '@tadvingari/db';
 import { AppError, formatRial, normalizePersian, type TemplateMeta } from '@tadvingari/shared';
@@ -207,6 +208,18 @@ export async function listMarketplace(db: DbOrTx, query: ListingQuery = {}): Pro
 // Purchases and earnings
 // ---------------------------------------------------------------------------------------------
 
+/** Lot sources bought with real money; only these fund marketplace author earnings. */
+export const EARNING_LOT_SOURCES = ['purchase', 'subscription_grant'] as const;
+
+/** Tokens of `allocations` that came from paid lots (purchases, paid subscription grants). */
+async function paidPortion(tx: DbOrTx, allocations: { lotId: string; amount: number }[]): Promise<number> {
+  const ids = [...new Set(allocations.map((a) => a.lotId))];
+  if (ids.length === 0) return 0;
+  const rows = await tx.select({ id: tokenLots.id, source: tokenLots.source }).from(tokenLots).where(inArray(tokenLots.id, ids));
+  const paid = new Set(rows.filter((r) => (EARNING_LOT_SOURCES as readonly string[]).includes(r.source)).map((r) => r.id));
+  return allocations.reduce((sum, a) => sum + (paid.has(a.lotId) ? a.amount : 0), 0);
+}
+
 export interface PurchaseResult {
   purchase: TemplatePurchaseRow;
   earning: AuthorEarningRow | null;
@@ -232,6 +245,10 @@ export async function purchaseTemplate(
     if (owned) throw new AppError('ALREADY_EXISTS', { messageFa: 'این قالب را قبلاً خریده‌اید.' });
 
     let balanceAfter: number | null = null;
+    // Only tokens somebody paid Rial for earn the author Rial: gift, referral and admin-adjust lots
+    // (spent first, they expire soonest) would otherwise be laundered into IBAN payouts by sock
+    // accounts.
+    let paidTokens = 0;
     if (tpl.priceTokens > 0) {
       const d = await debit(tx, {
         walletId: input.walletId,
@@ -245,8 +262,9 @@ export async function purchaseTemplate(
         now,
       });
       balanceAfter = d.balanceAfter;
+      paidTokens = await paidPortion(tx, d.allocations);
     }
-    const authorShareTokens = Math.floor((tpl.priceTokens * tpl.authorSharePercent) / 100);
+    const authorShareTokens = Math.floor((paidTokens * tpl.authorSharePercent) / 100);
     const [purchase] = await tx
       .insert(templatePurchases)
       .values({

@@ -165,6 +165,53 @@ function Sessions() {
   );
 }
 
+/** Opt-in: keep caption corrections as Persian speech-to-text training samples (privacy §3.4). */
+function DataDonation() {
+  const apis = useApis();
+  const { toast } = useFeedback();
+  const res = useResource(() => apis.account.dataConsent(), [apis]);
+  const [busy, setBusy] = useState(false);
+  const on = res.data?.captionCorrections ?? false;
+  return (
+    <Card className="p-5" id="data-consent">
+      <CardHeader
+        title="کمک به بهبود زیرنویس فارسی"
+        description="اختیاری و جدا از پذیرش شرایط: اگر فعال باشد، اصلاح‌هایی که در زیرنویس پروژه‌های شخصی‌تان انجام می‌دهید همراه صدای همان بخش برای بهبود دقت مدل گفتار فارسی نگه‌داری می‌شود. پروژه‌های تیمی هرگز استفاده نمی‌شوند."
+      />
+      {res.data ? (
+        <label className="mt-3 flex items-start gap-3 text-sm leading-6" htmlFor="caption-consent">
+          <input
+            id="caption-consent"
+            type="checkbox"
+            className="mt-1 size-4 accent-[var(--primary)]"
+            checked={on}
+            disabled={busy}
+            data-testid="caption-consent"
+            onChange={async (e) => {
+              setBusy(true);
+              try {
+                const r = await apis.account.setDataConsent(e.target.checked);
+                toast(r.messageFa, 'success');
+                await res.reload();
+              } catch (err) {
+                toast(errorText(err), 'error');
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+          <span>
+            {on ? 'فعال است' : 'غیرفعال است'}
+            {on && res.data.grantedAt ? <span className="block text-xs text-fg-muted">از {faDate(res.data.grantedAt)} · با غیرفعال کردن، اصلاح‌های ذخیره‌شده فوراً حذف می‌شوند.</span> : null}
+          </span>
+        </label>
+      ) : (
+        <Skeleton className="mt-3 h-10 w-full" />
+      )}
+    </Card>
+  );
+}
+
 function DangerZone() {
   const apis = useApis();
   const { toast, confirm } = useFeedback();
@@ -234,6 +281,7 @@ export function SettingsPage() {
       </Card>
       <Legal />
       <Sessions />
+      <DataDonation />
       <DangerZone />
     </div>
   );

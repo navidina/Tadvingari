@@ -2,7 +2,8 @@
 
 /*
  * Caption look: 10 animated caption templates with live thumbnails (the user's own first line),
- * position, size, highlight colour and visibility.
+ * position, size, highlight colour, visibility and the selected style's own params (text colour,
+ * font, words per shot, outline colour…) stored in `captions.params`.
  */
 import { useMemo } from 'react';
 import { CAPTION_POSITIONS, toPersianDigits, type CaptionPosition } from '@tadvingari/shared';
@@ -10,8 +11,9 @@ import { cn } from '@/lib/cn';
 import { TemplateThumbnail } from '@/components/preview/TemplateThumbnail';
 import { useEditor } from '@/components/editor/editor-context';
 import { IconCheck } from '@/components/editor/icons';
+import { TemplateParamsForm } from '@/components/editor/TemplateParamsForm';
 import { PanelSection, Segmented, Switch, useToast } from '@/components/editor/ui';
-import { DEFAULT_CAPTIONS, withCaptions } from './ops';
+import { captionParamValues, DEFAULT_CAPTIONS, editableCaptionParams, setCaptionParam, switchCaptionStyle, withCaptionParams, withCaptions } from './ops';
 
 const POSITION_LABELS: Record<CaptionPosition, string> = { bottom: 'پایین', center: 'وسط', top: 'بالا' };
 const SWATCHES = ['#FFD400', '#F5890B', '#22C55E', '#38BDF8', '#F472B6', '#FFFFFF'];
@@ -23,6 +25,10 @@ export function CaptionStylePanel() {
   const cfg = doc.captions ?? { ...DEFAULT_CAPTIONS, segments: [] };
   const sample = doc.captions?.segments[0] ?? null;
   const hasCaptions = !!doc.captions?.segments.length;
+  const style = captionTemplates.find((t) => t.id === cfg.styleId) ?? null;
+  const styleParams = useMemo(() => editableCaptionParams(style?.params ?? []), [style]);
+  const paramValues = captionParamValues(styleParams, cfg.params);
+  const hasOverrides = Boolean(cfg.params && Object.keys(cfg.params).length);
 
   return (
     <div className="flex flex-col gap-6" data-testid="caption-style-panel">
@@ -44,7 +50,7 @@ export function CaptionStylePanel() {
                       toast.show(`سبک «${t.nameFa}» ویژهٔ پلن حرفه‌ای است.`, 'info', { label: 'ارتقای پلن', href: '/billing' });
                       return;
                     }
-                    if (!selected) apply(withCaptions(doc, { styleId: t.id }), `سبک زیرنویس: ${t.nameFa}`);
+                    if (!selected) apply(switchCaptionStyle(doc, t.id, t.params), `سبک زیرنویس: ${t.nameFa}`);
                   }}
                   className={cn(
                     'group flex w-full flex-col gap-1.5 rounded-xl border-2 p-1.5 text-start transition',
@@ -52,7 +58,7 @@ export function CaptionStylePanel() {
                   )}
                 >
                   <div className="relative">
-                    <TemplateThumbnail meta={t} aspect="9:16" sample={sample} active={selected} className="w-full" />
+                    <TemplateThumbnail meta={t} aspect="9:16" sample={sample} active={selected} className="w-full" {...(selected && cfg.params ? { params: cfg.params } : {})} />
                     {selected ? (
                       <span className="absolute end-1.5 top-1.5 grid size-6 place-items-center rounded-full bg-primary text-white shadow">
                         <IconCheck size={14} />
@@ -67,6 +73,33 @@ export function CaptionStylePanel() {
           })}
         </ul>
       </PanelSection>
+
+      {style && styleParams.length ? (
+        <PanelSection
+          title="تنظیمات سبک"
+          description={`رنگ، فونت و تعداد کلمه‌های سبک «${style.nameFa}».`}
+          actions={
+            hasOverrides ? (
+              <button type="button" className="text-xs font-semibold text-primary disabled:opacity-50" disabled={!canEdit} onClick={() => apply(withCaptionParams(doc, undefined), 'بازگردانی تنظیمات سبک زیرنویس')} data-testid="caption-params-reset">
+                پیش‌فرض سبک
+              </button>
+            ) : null
+          }
+        >
+          <div data-testid="caption-params">
+            <TemplateParamsForm
+              params={styleParams}
+              values={paramValues}
+              disabled={!canEdit}
+              idPrefix="cap"
+              onChange={(key, value, o) => {
+                const label = styleParams.find((p) => p.key === key)?.labelFa ?? key;
+                apply(setCaptionParam(doc, styleParams, key, value), `زیرنویس: ${label}`, o?.coalesce ? { coalesceKey: `caption-param-${key}` } : undefined);
+              }}
+            />
+          </div>
+        </PanelSection>
+      ) : null}
 
       <PanelSection title="جایگاه و اندازه">
         <div className="flex items-center justify-between gap-3">

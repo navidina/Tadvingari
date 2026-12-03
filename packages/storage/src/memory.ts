@@ -61,6 +61,14 @@ export class MemoryStorage implements ObjectStorage {
     this.objects.delete(key);
   }
 
+  async copyObject(srcKey: string, destKey: string, opts: PutObjectOptions = {}): Promise<PutObjectResult> {
+    assertKey(destKey);
+    const src = this.get(srcKey);
+    const data = Buffer.from(src.data);
+    this.objects.set(destKey, { data, contentType: opts.contentType ?? src.contentType, lastModified: new Date() });
+    return { key: destKey, sizeBytes: data.length };
+  }
+
   async exists(key: string): Promise<boolean> {
     return this.objects.has(key);
   }

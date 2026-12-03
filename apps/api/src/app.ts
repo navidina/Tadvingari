@@ -31,6 +31,11 @@ function defaultLogger(deps: AppDeps): FastifyServerOptions['logger'] {
   return base;
 }
 
+/** Env TRUST_PROXY → Fastify `trustProxy` (a hop count becomes the equivalent trust function). */
+function trustProxyOption(v: AppDeps['env']['TRUST_PROXY']): boolean | string[] | ((addr: string, hop: number) => boolean) {
+  return typeof v === 'number' ? (_addr: string, hop: number) => hop < v : v;
+}
+
 /**
  * Build the Fastify app (not listening). Tests: `const app = buildApp(deps); await app.inject(...)`.
  * Extra routes may be added before `await app.ready()`.
@@ -38,7 +43,7 @@ function defaultLogger(deps: AppDeps): FastifyServerOptions['logger'] {
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({
     logger: deps.logger ?? defaultLogger(deps),
-    trustProxy: deps.env.TRUST_PROXY,
+    trustProxy: trustProxyOption(deps.env.TRUST_PROXY),
     bodyLimit: 10 * 1024 * 1024,
     routerOptions: { ignoreTrailingSlash: true },
   });
@@ -51,7 +56,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     origin: envList(deps.env.CORS_ORIGINS),
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['content-type', 'authorization', 'x-api-key', 'x-request-id', 'x-team-id'],
+    allowedHeaders: ['content-type', 'authorization', 'x-api-key', 'x-request-id', 'x-team-id', 'idempotency-key'],
     maxAge: 600,
   });
   // Opt-in per route: `{ config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }`.

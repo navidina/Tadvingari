@@ -40,6 +40,13 @@ export interface ProcessorContext<T extends JobType = JobType> {
    * publishes on `job:<id>`. Throws `JobCanceledError` if the user canceled the job.
    */
   progress(percent: number, messageFa?: string): Promise<void>;
+  /**
+   * Commit point: call (instead of `progress`) right before the first user-visible side effect
+   * (stored asset, project version, transcript, follow-up job). Throws `JobCanceledError` if the
+   * user canceled before it; after it the job can no longer be canceled (the API refuses), and a
+   * worker shutdown lets the processor finish instead of re-queueing it half-done.
+   */
+  commit(percent: number, messageFa?: string): Promise<void>;
   /** Per-job scratch directory (created on first call, removed after the job). */
   workDir(): Promise<string>;
 }

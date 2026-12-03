@@ -10,6 +10,7 @@ import type {
   CreateAssetResponse,
   JobDto,
   JobStatus,
+  Language,
   PlanId,
   ProjectDoc,
   ProjectDto,
@@ -18,6 +19,8 @@ import type {
   TokenOp,
 } from '@tadvingari/shared';
 import type { ApiClient } from '@/lib/api';
+import type { BrandKitView } from '@/lib/api/teams';
+import type { PreviewBrandKit } from '@/lib/preview';
 
 export interface ProjectPermissions {
   canEdit: boolean;
@@ -61,6 +64,8 @@ export interface OpEstimate {
   sufficient: boolean;
   seconds?: number | null;
   count?: number | null;
+  /** Charged for a generated preview before confirmation (video_gen without a start image); 0 = free. */
+  previewTokens?: number;
 }
 
 export interface RunOpResponse {
@@ -170,7 +175,9 @@ export function createEditorApi(client: ApiClient) {
 
     // ------------------------------------------------------------- jobs
     getJob: (id: string) => client.get<{ job: JobView }>(`/v1/jobs/${id}`),
-    listJobs: (q: { projectId?: string; type?: AiJobType | 'render'; status?: JobStatus }) => client.get<{ items: JobView[]; nextCursor: string | null }>('/v1/jobs', { ...q, limit: 20 }),
+    /** Jobs of the workspace in `ctx` (a team project's jobs are only listed with its team). */
+    listJobs: (q: { projectId?: string; type?: AiJobType | 'render'; status?: JobStatus }, ctx?: Ctx) =>
+      client.get<{ items: JobView[]; nextCursor: string | null }>('/v1/jobs', { ...q, limit: 20 }, { headers: teamHeaders(ctx) }),
     cancelJob: (id: string) => client.post<{ job: JobView }>(`/v1/jobs/${id}/cancel`),
     confirmJob: (id: string) => client.post<{ job: JobView; reservedTokens: number }>(`/v1/jobs/${id}/confirm`),
     streamToken: (id: string) => client.post<{ streamToken: string; expiresAt: string; url: string }>(`/v1/jobs/${id}/stream-token`),
@@ -180,11 +187,38 @@ export function createEditorApi(client: ApiClient) {
     estimateOp: (op: AiJobType, body: Record<string, unknown>, ctx?: Ctx) => client.post<OpEstimate>(`/v1/ai/${op}/estimate`, { ...body, ...team(ctx) }),
     runOp: (op: AiJobType, body: Record<string, unknown>, ctx?: Ctx) => client.post<RunOpResponse>(`/v1/ai/${op}`, { ...body, ...team(ctx) }),
     spellFix: (body: { words: string[]; context?: string }, ctx?: Ctx) => client.post<SpellFixResponse>('/v1/ai/spellfix', { ...body, ...team(ctx) }),
+    /** TTS voices of the configured provider (public endpoint; one `default` per language). */
+    listVoices: (language: Language) => client.get<{ voices: VoiceOption[] }>('/v1/ai/voices', { language }),
 
     // ------------------------------------------------------------- library
-    listMusic: (q: { kind?: 'music' | 'sfx'; q?: string; mood?: string }) => client.get<{ items: MusicTrack[]; total: number }>('/v1/music', { ...q, limit: 50 }),
+    /** `locked` follows the plan of the workspace in `ctx` (the project's team). */
+    listMusic: (q: { kind?: 'music' | 'sfx'; q?: string; mood?: string }, ctx?: Ctx) =>
+      client.get<{ items: MusicTrack[]; total: number }>('/v1/music', { ...q, limit: 50 }, { headers: teamHeaders(ctx) }),
     wallet: (ctx?: Ctx) => client.get<WalletSummary>('/v1/wallet', undefined, { headers: teamHeaders(ctx) }),
+
+    // ------------------------------------------------------------- brand kit
+    /** The project's kit (`doc.brandKitId`), for the WYSIWYG preview. */
+    getBrandKit: (id: string) => client.get<{ brandKit: BrandKitView }>(`/v1/brandkits/${encodeURIComponent(id)}`),
   };
 }
 
+/**
+ * Preview values of a kit, or null when the export would not use it either (the worker ignores a
+ * team kit outside its team).
+ */
+export function toPreviewBrandKit(kit: BrandKitView, projectTeamId: string | null): PreviewBrandKit | null {
+  if (kit.teamId && kit.teamId !== projectTeamId) return null;
+  return { colors: kit.colors, fonts: kit.fonts, logoAssetId: kit.logo?.assetId ?? null, logoPosition: kit.logoPosition ?? null };
+}
+
 export type EditorApi = ReturnType<typeof createEditorApi>;
+
+/** `GET /v1/ai/voices` item. */
+export interface VoiceOption {
+  id: string;
+  nameFa: string;
+  language: Language;
+  gender: 'female' | 'male' | 'neutral';
+  /** The provider's default voice for this language (used when a request names none). */
+  default: boolean;
+}

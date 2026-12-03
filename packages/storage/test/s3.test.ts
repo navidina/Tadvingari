@@ -41,6 +41,16 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (bucket !== 'media') return xmlError(res, 404, 'NoSuchBucket');
   if (!req.headers.authorization && !url.searchParams.has('X-Amz-Signature')) return xmlError(res, 403, 'AccessDenied');
   const id = `${bucket}/${key}`;
+  if (req.method === 'PUT' && req.headers['x-amz-copy-source']) {
+    const src = decodeURIComponent(String(req.headers['x-amz-copy-source']).replace(/^\//, ''));
+    const from = objects.get(src);
+    if (!from) return xmlError(res, 404, 'NoSuchKey');
+    const headers = { ...from.headers };
+    if (req.headers['x-amz-metadata-directive'] === 'REPLACE' && req.headers['content-type']) headers['content-type'] = String(req.headers['content-type']);
+    objects.set(id, { data: Buffer.from(from.data), headers });
+    res.writeHead(200, { 'content-type': 'application/xml' });
+    return res.end(`<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult><ETag>${from.headers.etag}</ETag><LastModified>${new Date().toISOString()}</LastModified></CopyObjectResult>`);
+  }
   if (req.method === 'PUT') {
     const data = await body(req);
     const etag = `"${createHash('md5').update(data).digest('hex')}"`;
@@ -170,6 +180,21 @@ describe('S3Storage against a fake S3 endpoint', () => {
     expect(got.status).toBe(206);
     expect(await got.text()).toBe('VI');
     expect(got.headers.get('content-disposition')).toMatch(/filename\*=UTF-8''/);
+  });
+
+  it('signs the declared size into upload URLs and copies objects server-side', async () => {
+    const up = await s3.getSignedUploadUrl('uploads/u-3/a3/n1', { contentType: 'video/mp4', expiresInSec: 600, contentLength: 5 });
+    expect(new URL(up.url).searchParams.get('X-Amz-SignedHeaders')).toBe('content-length;content-type;host');
+    expect(up.headers).toEqual({ 'content-type': 'video/mp4', 'content-length': '5' });
+    const put = await fetch(up.url, { method: 'PUT', headers: { 'content-type': 'video/mp4' }, body: Buffer.from('VIDEO') });
+    expect(put.status).toBe(200);
+    const copied = await s3.copyObject('uploads/u-3/a3/n1', 'assets/u-3/a3/original.mp4', { contentType: 'video/mp4' });
+    expect(copied).toMatchObject({ key: 'assets/u-3/a3/original.mp4', sizeBytes: 5 });
+    expect(objects.get('media/assets/u-3/a3/original.mp4')!.data.toString()).toBe('VIDEO');
+    // A later write to the staging key does not touch the copy.
+    await s3.putObject('uploads/u-3/a3/n1', 'EVIL!!');
+    expect(objects.get('media/assets/u-3/a3/original.mp4')!.data.toString()).toBe('VIDEO');
+    await expect(s3.copyObject('uploads/missing', 'assets/x')).rejects.toMatchObject({ code: 'not_found' });
   });
 
   it('builds public CDN URLs only when configured', () => {

@@ -1,4 +1,4 @@
-import { bigint, bigserial, index, integer, jsonb, numeric, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, bigserial, boolean, index, integer, jsonb, numeric, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { createdAt, pk, tstz, updatedAt } from './_common';
 import { affiliateStatusEnum, commissionStatusEnum, referralStatusEnum } from './enums';
 import { users } from './users';
@@ -82,6 +82,8 @@ export const waitlistEntries = pgTable(
     utm: jsonb('utm').$type<Record<string, string>>(),
     referralCode: text('referral_code'),
     note: text('note'),
+    /** Ticked «آماده‌ام پیش‌خرید کنم» on the landing form (phase-0 gate: 10 ready to pre-buy). */
+    presale: boolean('presale').notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex('waitlist_entries_phone_uq').on(t.phone), uniqueIndex('waitlist_entries_email_uq').on(t.email), index('waitlist_entries_created_idx').on(t.createdAt)],

@@ -119,6 +119,7 @@ describe.skipIf(!HAS_BROWSER)('render processor', () => {
     expect(e).toBeTruthy();
     expect(e!.userId).toBe(user.id);
     expect(e!.props).toMatchObject({ projectId, quality: '720p', watermark: true, viaApi: false });
+    expect(await eventsOf('video_exported', job.payload.jobId)).toHaveLength(1);
   });
 
   it('charges tokens for a 1080p export on the free plan and refuses one without payment', async () => {

@@ -17,4 +17,5 @@ export * from './jobs';
 export * from './roles';
 export * from './env';
 export * from './analytics';
+export * from './corrections';
 export * from './api/index';

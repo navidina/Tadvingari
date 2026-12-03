@@ -27,11 +27,27 @@ tmp/
 *.webm
 *.mov
 !**/fixtures/**/*.mp4
+# marketing samples served by the web app (rendered by `pnpm --filter @tadvingari/web media`, < 3 MB each)
+!apps/web/public/**/*.mp4
+# end-to-end demo render (tools/e2e-live --demo, < 5 MB)
+!docs/demo/*.mp4
 
-# python service
-services/stt-whisper/.venv/
+# python services (stt-whisper, tts-piper): venvs, caches, downloaded model weights / voices
+.venv/
+venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+services/*/models/
+services/tts-piper/voices/
+*.onnx
+*.onnx.json
+*.ct2
+
+# keys / certificates
+*.pem
+*.key
+*.p12
 
 # misc
 .DS_Store

@@ -7,11 +7,17 @@ import { clamp, createRng, round, seedFrom } from '../../util';
 export const MOCK_VOICES: TtsVoice[] = [
   { id: 'fa-mina', nameFa: 'مینا', language: 'fa', gender: 'female' },
   { id: 'fa-arash', nameFa: 'آرش', language: 'fa', gender: 'male' },
+  { id: 'fa-sara', nameFa: 'سارا', language: 'fa', gender: 'female' },
+  { id: 'fa-dariush', nameFa: 'داریوش', language: 'fa', gender: 'male' },
+  { id: 'fa-nava', nameFa: 'نوا', language: 'fa', gender: 'neutral' },
   { id: 'en-emma', nameFa: 'اِما (انگلیسی)', language: 'en', gender: 'female' },
   { id: 'en-james', nameFa: 'جیمز (انگلیسی)', language: 'en', gender: 'male' },
   { id: 'ar-layla', nameFa: 'لیلا (عربی)', language: 'ar', gender: 'female' },
   { id: 'ar-omar', nameFa: 'عمر (عربی)', language: 'ar', gender: 'male' },
 ];
+
+/** Per-voice pitch variation so voices of the same gender sound different. */
+const VOICE_PITCH_FACTOR: Record<string, number> = { 'fa-sara': 1.12, 'fa-dariush': 0.88 };
 
 const SAMPLE_RATE = 24_000;
 /** Characters spoken per second at speed 1 (Persian ≈ 14 incl. spaces). */
@@ -37,7 +43,7 @@ export class MockTtsProvider implements TtsProvider {
     const cps = CHARS_PER_SEC[input.language] * speed;
     const tokens = text.split(/\s+/).filter(Boolean);
     const rng = createRng(seedFrom(`${voice.id}|${text}`));
-    const pitch = voice.gender === 'male' ? 118 : voice.gender === 'female' ? 205 : 160;
+    const pitch = (voice.gender === 'male' ? 118 : voice.gender === 'female' ? 205 : 160) * (VOICE_PITCH_FACTOR[voice.id] ?? 1);
 
     // timeline
     const words: { text: string; start: number; end: number }[] = [];

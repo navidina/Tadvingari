@@ -21,6 +21,8 @@ export interface WaitlistJoinBody {
   utm?: Partial<Record<'utm_source' | 'utm_medium' | 'utm_campaign' | 'utm_term' | 'utm_content', string>>;
   referralCode?: string;
   note?: string;
+  /** «آماده‌ام پیش‌خرید کنم» (phase-0 gate metric). */
+  presale?: boolean;
 }
 
 export interface WaitlistJoinResponse {

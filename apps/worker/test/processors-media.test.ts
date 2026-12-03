@@ -3,6 +3,7 @@ import { eq, schema } from '@tadvingari/db';
 import { probe } from '@tadvingari/renderer';
 import type { ProjectDoc } from '@tadvingari/shared';
 import { transcriptPauses } from '../src/processors/silence_cut';
+import { dubSlot, mapTimelineRangesToMedia } from '../src/lib/timeline';
 import {
   assetPath,
   assetRow,
@@ -136,6 +137,21 @@ describe('silence_cut', () => {
     expect(res.row.tokensCharged).toBe(1);
   });
 
+  it('refuses to cut a project with an asset the project does not use (cuts would land on unrelated content)', async () => {
+    const other = await makeVideo(h, 'other-speech', VIDEO_SEC, SILENCES);
+    const foreignAsset = (await uploadAsset(h, user, other, 'video', 'video/mp4')).id;
+    const before = await currentDoc(projectId);
+    const balance = await balanceOf(h, user.walletId);
+    const job = await createJob(h, user, 'silence_cut', { assetId: foreignAsset, projectId, minSilenceSec: 0.6, thresholdDb: -35, paddingSec: 0.1 }, { estimate: { seconds: VIDEO_SEC } });
+    const res = await run(h, job.payload);
+    expect(res.row.status).toBe('failed');
+    expect(res.row.error).toMatchObject({ code: 'VALIDATION_ERROR', details: { reason: 'asset_not_in_project' } });
+    const after = await currentDoc(projectId);
+    expect(after.versionId).toBe(before.versionId);
+    expect(after.doc.cuts).toEqual(before.doc.cuts);
+    expect((await balanceOf(h, user.walletId)).available).toBe(balance.available);
+  });
+
   it('derives pauses from transcript word gaps', () => {
     const pauses = transcriptPauses(
       [
@@ -170,7 +186,11 @@ describe('tts', () => {
     expect(info.audioCodec).toBe('aac');
     expect(info.durationSec).toBeGreaterThan(1);
     const { doc } = await currentDoc(projectId);
-    expect(doc.tracks.some((t) => t.kind === 'audio' && t.clips.some((c) => c.kind === 'audio' && c.assetId === out.assetId))).toBe(true);
+    const vo = doc.tracks.flatMap((t) => t.clips).find((c) => c.kind === 'audio' && c.assetId === out.assetId);
+    expect(vo).toBeTruthy();
+    // The project has silence cuts: the voice-over must play whole, not be chopped by them.
+    expect(doc.cuts?.length).toBeGreaterThan(0);
+    expect(vo && vo.kind === 'audio' && vo.ignoreCuts).toBe(true);
     expect(res.row.tokensCharged).toBe(3);
   });
 });
@@ -202,6 +222,19 @@ describe('translate', () => {
 });
 
 describe('dub', () => {
+  it('fits each line between the silence cuts already on the project (no line is chopped by a cut)', () => {
+    // Timeline cut [3,5) over a clip that plays media from 10 s at 2× speed → media [16,20).
+    const clips = [{ id: 'c', kind: 'video', assetId: 'a', start: 0, duration: 10, mediaStart: 10, speed: 2, volume: 1, fit: 'cover', transform: { x: 50, y: 50, scale: 1, rotation: 0, opacity: 1 } }] as never;
+    const mediaCuts = mapTimelineRangesToMedia(clips, [{ start: 3, end: 5 }]);
+    expect(mediaCuts).toEqual([{ start: 16, end: 20 }]);
+    // Line at 12 s, next line at 25 s: the slot ends where the cut starts, not at the next line.
+    expect(dubSlot(12, 25, mediaCuts)).toEqual({ start: 12, slot: 4 });
+    // A line starting inside the cut becomes audible at the cut's end.
+    expect(dubSlot(17, 25, mediaCuts)).toEqual({ start: 20, slot: 5 });
+    // Without cuts: up to the next line.
+    expect(dubSlot(12, 25, [])).toEqual({ start: 12, slot: 13 });
+  });
+
   it('builds a dub track fitted to the source, ducks the original and replaces captions', async () => {
     const job = await createJob(h, user, 'dub', { assetId: videoId, projectId, sourceLanguage: 'fa', targetLanguage: 'en' }, { estimate: { seconds: VIDEO_SEC } });
     const res = await run(h, job.payload);

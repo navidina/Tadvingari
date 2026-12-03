@@ -31,7 +31,7 @@ export const processTranslate: JobProcessor<'translate'> = async (ctx) => {
 
   let versionId: string | undefined;
   if (input.applyToProject) {
-    await ctx.progress(85, 'در حال ذخیرهٔ زیرنویس ترجمه‌شده');
+    await ctx.commit(85, 'در حال ذخیرهٔ زیرنویس ترجمه‌شده');
     const saved = await updateProjectDoc(runtime.db, owner, project.id, 'ترجمهٔ زیرنویس', (current) => ({
       ...current,
       captions: withCaptions(current.captions, res.segments),

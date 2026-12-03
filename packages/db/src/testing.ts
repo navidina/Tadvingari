@@ -48,6 +48,53 @@ async function adminQuery(baseUrl: string, sqlText: string): Promise<void> {
   }
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function isInsufficientPrivilege(err: unknown): boolean {
+  return (err as { code?: string } | null)?.code === '42501';
+}
+
+/**
+ * `DROP DATABASE … WITH (FORCE)` terminates the other sessions in the database, which a
+ * non-superuser role may only do for sessions of roles it belongs to. An autovacuum worker that
+ * happens to be processing the freshly written database has no role, so FORCE fails with
+ * "permission denied to terminate process" (42501). A plain DROP DATABASE asks autovacuum workers
+ * to exit by itself, so fall back to it (our own pool is already closed), retrying briefly.
+ */
+export interface DropDatabaseOptions {
+  /** Rounds of FORCE → plain DROP before giving up (default 5). */
+  attempts?: number;
+  /** Runs one statement against the `postgres` database (injectable for tests). */
+  query?: (sqlText: string) => Promise<void>;
+  /** Base delay between rounds in ms (default 200, grows linearly). */
+  delayMs?: number;
+}
+
+export async function dropDatabase(baseUrl: string, name: string, options: DropDatabaseOptions = {}): Promise<void> {
+  const { attempts = 5, delayMs = 200 } = options;
+  const query = options.query ?? ((sqlText: string) => adminQuery(baseUrl, sqlText));
+  const quoted = `"${name.replace(/"/g, '""')}"`;
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    if (i > 0) await sleep(delayMs * i);
+    try {
+      await query(`DROP DATABASE IF EXISTS ${quoted} WITH (FORCE)`);
+      return;
+    } catch (err) {
+      if (!isInsufficientPrivilege(err)) throw err;
+      lastErr = err;
+    }
+    try {
+      // Signals autovacuum workers itself and waits for them; fails (55006) if a real session is left.
+      await query(`DROP DATABASE IF EXISTS ${quoted}`);
+      return;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
 /** Create a uniquely-named database `t_<prefix>_<random>`, migrate it, and return a client. */
 export async function createTestDatabase(prefix = 'test', options: CreateTestDatabaseOptions = {}): Promise<TestDatabase> {
   const baseUrl = options.baseUrl ?? process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL ?? DEFAULT_TEST_DATABASE_URL;
@@ -60,7 +107,7 @@ export async function createTestDatabase(prefix = 'test', options: CreateTestDat
     if (dropped) return;
     dropped = true;
     await closeDb(db).catch(() => undefined);
-    await adminQuery(baseUrl, `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    await dropDatabase(baseUrl, name);
   };
   try {
     await migrateDb(db);
@@ -88,7 +135,7 @@ export async function dropStaleTestDatabases(maxAgeMs = 6 * 3600_000, baseUrl?: 
       if (!m) continue;
       const createdMs = parseInt(m[1]!, 36);
       if (Number.isFinite(createdMs) && Date.now() - createdMs > maxAgeMs) {
-        await client.query(`DROP DATABASE IF EXISTS "${datname}" WITH (FORCE)`);
+        await dropDatabase(url, datname);
         dropped.push(datname);
       }
     }

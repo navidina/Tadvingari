@@ -148,6 +148,26 @@ describe('music', () => {
     expect(facets.statusCode).toBe(200);
   });
 
+  it('locks premium tracks by the plan of the workspace in X-Team-Id', async () => {
+    const member = await t.createUser();
+    const owner = await t.createUser();
+    const teamId = await t.createTeam(owner, { plan: 'business', members: [{ user: member, role: 'editor' }] });
+    await t.app.db.update(schema.musicTracks).set({ premium: true }).where(eq(schema.musicTracks.slug, 'yalda-night'));
+    try {
+      const locked = (res: { json(): { items: { slug: string; locked: boolean }[] } }) => res.json().items.find((x) => x.slug === 'yalda-night')!.locked;
+      const personal = await t.app.inject({ method: 'GET', url: '/v1/music?limit=100', headers: member.headers });
+      expect(locked(personal)).toBe(true);
+      const inTeam = await t.app.inject({ method: 'GET', url: '/v1/music?limit=100', headers: { ...member.headers, 'x-team-id': teamId } });
+      expect(inTeam.statusCode).toBe(200);
+      expect(locked(inTeam)).toBe(false);
+      // Not a member: no access to that team's plan.
+      const outsider = await t.app.inject({ method: 'GET', url: '/v1/music?limit=100', headers: { ...user.headers, 'x-team-id': teamId } });
+      expect(outsider.statusCode).toBe(403);
+    } finally {
+      await t.app.db.update(schema.musicTracks).set({ premium: false }).where(eq(schema.musicTracks.slug, 'yalda-night'));
+    }
+  });
+
   it('admin upload requires a license and stores a playable preview', async () => {
     const admin = await t.createUser({ role: 'admin' });
     const audio = wav(2);

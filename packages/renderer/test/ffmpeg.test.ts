@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,9 +13,11 @@ import {
   frameStats,
   grabGrayFrame,
   makeThumbnail,
+  measureDuration,
   mixAudio,
   parseSilenceDetect,
   probe,
+  probeMeasured,
   ProcessError,
   silencesToCuts,
   synthTestVideo,
@@ -81,6 +83,26 @@ describe('ffmpeg utilities', () => {
     expect(p).toMatchObject({ hasVideo: true, hasAudio: true, width: 640, height: 360, fps: 30, rotation: 0, videoCodec: 'h264', audioCodec: 'aac' });
     expect(p.sizeBytes).toBeGreaterThan(1000);
     await expect(probe(join(dir, 'missing.mp4'))).rejects.toBeInstanceOf(ProcessError);
+  });
+
+  it('measures the real length when the container header lies about it', async () => {
+    // Same media, mvhd/mdhd durations rewritten to 1 s (what a crafted upload would declare).
+    const forged = join(dir, 'forged.mp4');
+    const data = Buffer.from(readFileSync(video));
+    for (const tag of ['mvhd', 'mdhd']) {
+      for (let i = data.indexOf(tag); i >= 0; i = data.indexOf(tag, i + 4)) {
+        const base = i + 8;
+        if (data[i + 4] === 0) data.writeUInt32BE(data.readUInt32BE(base + 8), base + 12);
+        else data.writeBigUInt64BE(BigInt(data.readUInt32BE(base + 16)), base + 20);
+      }
+    }
+    writeFileSync(forged, data);
+    expect((await probe(forged)).durationSec).toBeLessThan(1.5);
+    expect(await measureDuration(forged)).toBeCloseTo(10, 0);
+    const measured = await probeMeasured(forged);
+    expect(measured.durationSec).toBeCloseTo(10, 0);
+    expect(measured.hasVideo).toBe(true);
+    expect((await probeMeasured(video)).durationSec).toBeCloseTo(10, 1);
   });
 
   it('detects the silent gaps', async () => {

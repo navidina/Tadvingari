@@ -1,5 +1,5 @@
 import { assetFile, loadAsset } from '../lib/assets';
-import { tokensFor } from '../lib/billing';
+import { assertReservationCovers, tokensFor } from '../lib/billing';
 import { ownerOf } from '../lib/owner';
 import { loadProject, updateProjectDoc } from '../lib/projects';
 import { captionLineChars, mapSegmentsToTimeline, withCaptions } from '../lib/timeline';
@@ -25,8 +25,10 @@ export const processTranscribe: JobProcessor<'transcribe'> = async (ctx) => {
     spellFix: true,
     segment: { maxCharsPerLine: captionLineChars(project?.aspect ?? '9:16') },
     progress: [5, 85],
+    beforeSpend: (seconds) => assertReservationCovers(ctx, 'transcribe', { seconds }),
   });
 
+  await ctx.commit(87, 'در حال ذخیرهٔ متن');
   const transcript = await saveTranscript(runtime.db, { asset, projectId: project?.id ?? null, jobId: ctx.jobId, userId: owner.userId, result });
 
   let versionId: string | undefined;

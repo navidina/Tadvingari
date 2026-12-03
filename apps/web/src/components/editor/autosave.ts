@@ -109,16 +109,23 @@ export class AutosaveController {
       return;
     }
     this.set({ status: 'saving', messageFa: null });
+    const base = this.state.baseVersionId;
     this.inflight = (async () => {
       try {
-        const { versionId } = await this.opts.save(doc, this.state.baseVersionId);
+        const { versionId } = await this.opts.save(doc, base);
         this.savedDoc = doc;
         this.retries = 0;
         this.set({ status: this.latest === doc ? 'saved' : 'dirty', baseVersionId: versionId, lastSavedAt: this.now(), messageFa: null });
       } catch (err) {
         if (isApiError(err) && err.code === 'VERSION_CONFLICT') {
           const details = err.details as { currentVersionId?: string | null } | undefined;
-          this.set({ status: 'conflict', conflictVersionId: details?.currentVersionId ?? null, messageFa: err.messageFa });
+          const current = details?.currentVersionId ?? null;
+          if (current && current !== base && current === this.state.baseVersionId) {
+            // Rebased onto the winning version while this save was in flight: retry on top of it.
+            this.set({ status: 'dirty', messageFa: null });
+            return;
+          }
+          this.set({ status: 'conflict', conflictVersionId: current, messageFa: err.messageFa });
           return;
         }
         const network = isApiError(err) ? err.isNetworkError || err.status >= 500 : true;
@@ -162,6 +169,13 @@ export class AutosaveController {
   /** Treat `versionId` as the base (server already has an equivalent doc) without touching local edits. */
   rebase(versionId: string | null, serverDoc?: ProjectDoc): void {
     if (serverDoc) this.savedDoc = serverDoc;
+    if (this.state.status === 'conflict' && versionId && versionId === this.state.conflictVersionId) {
+      // The version that won the race is the one we now build on (the user's own AI job saved it
+      // while an autosave was pending): not a real conflict — save the local edits on top of it.
+      this.set({ status: this.latest === this.savedDoc ? 'saved' : 'dirty', baseVersionId: versionId, conflictVersionId: null, messageFa: null });
+      if (this.latest !== this.savedDoc && !this.inflight) this.schedule(this.delayMs);
+      return;
+    }
     this.set({ baseVersionId: versionId });
     this.update(this.latest);
   }

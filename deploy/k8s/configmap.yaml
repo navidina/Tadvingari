@@ -16,7 +16,8 @@ data:
   PUBLIC_BASE_URL: https://api.example.ir
   WEB_BASE_URL: https://app.example.ir
   CORS_ORIGINS: https://app.example.ir
-  TRUST_PROXY: "true"
+  # Only in-cluster hops (ingress-nginx pods) may set X-Forwarded-For; `true` is refused in production.
+  TRUST_PROXY: "loopback,uniquelocal"
   STORAGE_DRIVER: s3
   S3_ENDPOINT: https://s3.ir-thr-at1.arvanstorage.ir
   S3_REGION: default

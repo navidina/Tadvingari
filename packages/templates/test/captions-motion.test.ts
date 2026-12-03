@@ -200,6 +200,61 @@ describe('caption styles', () => {
     }
   });
 
+  it.each(captionTemplates.map((d) => [d.meta.id, d] as const))(
+    '%s shrinks a group with an over-long word to an absolute px size (not em of the unsized parent)',
+    (_id, def) => {
+      const seg: CaptionSegment = {
+        id: 'fit',
+        start: 0,
+        end: 2,
+        words: [
+          { text: 'اینستاگرام‌های‌تکنولوژیکی', start: 0, end: 0.8 },
+          { text: 'Instagram', start: 0.9, end: 1.6 },
+        ],
+      };
+      const out = def.render(makeContext(def, { quality: '1080p', fontScale: 2, segments: [seg], duration: 3 }));
+      const basePx = Number(/-g\{[^}]*font-size:([\d.]+)px/.exec(out.css)![1]);
+      const inline = [...out.html.matchAll(/class="t_smoke1-g"[^>]*style="font-size:([^"]+)"/g)].map((m) => m[1]!);
+      expect(inline.length).toBeGreaterThan(0);
+      for (const v of inline) {
+        expect(v).not.toMatch(/em$/);
+        const m = /^([\d.]+)px$/.exec(v);
+        expect(m, v).not.toBeNull();
+        const size = Number(m![1]);
+        expect(size).toBeLessThan(basePx);
+        // never collapses towards the 16px browser default
+        expect(size).toBeGreaterThan(basePx * 0.25);
+        expect(size).toBeGreaterThan(40);
+      }
+    },
+  );
+
+  it.each(captionTemplates.map((d) => [d.meta.id, d] as const))('%s lays out a Persian group starting with an English word RTL', (_id, def) => {
+    const seg: CaptionSegment = {
+      id: 'mix',
+      start: 0,
+      end: 2,
+      words: [
+        { text: 'Instagram', start: 0, end: 0.4 },
+        { text: 'رو', start: 0.45, end: 0.7 },
+        { text: 'باز', start: 0.75, end: 1 },
+        { text: 'کنید', start: 1.05, end: 1.4 },
+      ],
+    };
+    const en: CaptionSegment = {
+      id: 'en',
+      start: 2,
+      end: 3.5,
+      words: [
+        { text: 'Hello', start: 2.6, end: 3 },
+        { text: 'world', start: 3.05, end: 3.4 },
+      ],
+    };
+    const out = def.render(makeContext(def, { segments: [seg, en], duration: 4, params: { maxWords: 10 } }));
+    const dirs = [...out.html.matchAll(/class="t_smoke1-g" dir="(\w+)"/g)].map((m) => m[1]);
+    expect(dirs).toEqual(['rtl', 'ltr']);
+  });
+
   it('demo segments are well-formed', () => {
     for (const s of demoSegments()) for (const w of s.words) expect(w.end).toBeGreaterThan(w.start);
   });

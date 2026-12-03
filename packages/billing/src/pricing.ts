@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, isNotNull, jobs, lt, pricingConfig, pricingConfigHistory, sql, tokenPackages, type DbOrTx } from '@tadvingari/db';
+import { and, asc, desc, eq, gte, inArray, isNotNull, jobs, lt, pricingConfig, pricingConfigHistory, sql, tokenPackages, type DbOrTx } from '@tadvingari/db';
 import {
   AppError,
   DEFAULT_TOKEN_PRICING,
@@ -36,7 +36,23 @@ export const PRICING_KEYS = {
   marketplaceHoldDays: 'marketplace_earning_hold_days',
   marketplaceMinPayoutRial: 'marketplace_min_payout_rial',
   hdExportTokensPerMinute: 'hd_export_tokens_per_minute',
+  /** ISO time of the last explicit monthly pricing review sign-off (`acknowledgePricingReview`). */
+  lastReviewedAt: 'pricing_last_reviewed_at',
 } as const;
+
+/** Roadmap: «نرخ‌ها ماهانه بازبینی شوند» — a review is due this many days after the last one. */
+export const PRICING_REVIEW_INTERVAL_DAYS = 30;
+
+/** Keys whose change counts as reviewing the token price (FX rate, buffer, margin, costs). */
+export const PRICING_REVIEW_KEYS = [
+  PRICING_KEYS.fxRate,
+  PRICING_KEYS.fxBuffer,
+  PRICING_KEYS.margin,
+  PRICING_KEYS.costUsdPerToken,
+  PRICING_KEYS.opCosts,
+  PRICING_KEYS.providerUsdCosts,
+  PRICING_KEYS.lastReviewedAt,
+] as const;
 
 export type PricingConfigMap = Map<string, unknown>;
 
@@ -284,17 +300,60 @@ export interface OpReview {
   minTokensForTarget: number;
 }
 
+export interface PricingReviewStatus {
+  /** Latest of: an explicit sign-off, a change of the FX rate / buffer / margin / costs. Null = never. */
+  lastReviewedAt: string | null;
+  daysSince: number | null;
+  intervalDays: number;
+  /** True when no review happened in the last `intervalDays` (or ever). */
+  due: boolean;
+  dueAt: string | null;
+  /** Ops whose list-price margin is below the target with the current config. */
+  opsBelowTarget: string[];
+}
+
 export interface PricingReview {
   pricing: TokenPricing;
   target: number;
+  review: PricingReviewStatus;
   /** Token price that would give the target margin on the average token cost (before buffer). */
   breakEvenTokenPriceRial: number;
   ops: OpReview[];
   packages: TokenPackageDto[];
 }
 
+/** When the token price was last reviewed (see PRICING_REVIEW_KEYS) and whether a review is due. */
+export async function pricingReviewStatus(db: DbOrTx, now: Date = new Date(), opsBelowTarget: string[] = []): Promise<PricingReviewStatus> {
+  const [row] = await db
+    .select({ at: sql<Date | string | null>`max(${pricingConfigHistory.changedAt})` })
+    .from(pricingConfigHistory)
+    .where(inArray(pricingConfigHistory.key, [...PRICING_REVIEW_KEYS]));
+  const [signoff] = await db.select({ value: pricingConfig.value }).from(pricingConfig).where(eq(pricingConfig.key, PRICING_KEYS.lastReviewedAt));
+  const candidates = [row?.at ? new Date(row.at) : null, typeof signoff?.value === 'string' ? new Date(signoff.value) : null].filter(
+    (d): d is Date => d !== null && !Number.isNaN(d.getTime()),
+  );
+  const last = candidates.length ? new Date(Math.max(...candidates.map((d) => d.getTime()))) : null;
+  const daysSince = last ? Math.max(0, Math.floor((now.getTime() - last.getTime()) / 86_400_000)) : null;
+  const dueAt = last ? new Date(last.getTime() + PRICING_REVIEW_INTERVAL_DAYS * 86_400_000) : null;
+  return {
+    lastReviewedAt: last?.toISOString() ?? null,
+    daysSince,
+    intervalDays: PRICING_REVIEW_INTERVAL_DAYS,
+    due: !dueAt || dueAt.getTime() <= now.getTime(),
+    dueAt: dueAt?.toISOString() ?? null,
+    opsBelowTarget,
+  };
+}
+
+/** Record the monthly review sign-off (also appended to pricing_config_history). */
+export async function acknowledgePricingReview(db: DbOrTx, input: { reviewedById?: string | null; now?: Date }): Promise<PricingReviewStatus> {
+  const now = input.now ?? new Date();
+  await setPricingConfig(db, { key: PRICING_KEYS.lastReviewedAt, value: now.toISOString(), changedById: input.reviewedById ?? null, description: 'آخرین بازبینی ماهانهٔ نرخ توکن' });
+  return pricingReviewStatus(db, now);
+}
+
 /** Monthly pricing review: per-op unit economics with the current config. */
-export async function pricingReview(db: DbOrTx): Promise<PricingReview> {
+export async function pricingReview(db: DbOrTx, now: Date = new Date()): Promise<PricingReview> {
   const map = await readPricingConfig(db);
   const pricing = pricingFromConfig(map);
   const overrides = opCostOverridesFromConfig(map);
@@ -321,6 +380,7 @@ export async function pricingReview(db: DbOrTx): Promise<PricingReview> {
   return {
     pricing,
     target: TARGET_AI_GROSS_MARGIN,
+    review: await pricingReviewStatus(db, now, ops.filter((o) => !o.meetsTarget).map((o) => o.op)),
     breakEvenTokenPriceRial: Math.ceil((pricing.costUsdPerToken * pricing.fxRate) / (1 - TARGET_AI_GROSS_MARGIN)),
     ops,
     packages: rows.map((r) => packageToDto(r, pricing.pricePerTokenRial)),

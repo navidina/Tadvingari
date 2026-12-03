@@ -4,13 +4,14 @@ import { useMemo, useState } from 'react';
 import { applyDrafts, isPriceKey, parseDraftNumber, previewPricing, type PriceKey } from '@/components/admin/pricing-preview';
 import { errorText, useResource } from '@/components/account/use-resource';
 import { useApis } from '@/components/account/workspace';
-import { faDateTime, faNum, faPercent, toman, tomanNumber } from '@/components/ui/format';
+import { faDate, faDateTime, faNum, faPercent, toman, tomanNumber } from '@/components/ui/format';
 import { IconCoin } from '@/components/ui/icons';
 import { TableWrap, tdClass, thClass } from '@/components/ui/misc';
 import { useFeedback } from '@/components/ui/overlay';
 import { Alert, Badge, Button, Card, CardHeader, Field, Input, PageHeader, Skeleton, Textarea } from '@/components/ui/primitives';
 import { cn } from '@/lib/cn';
 import type { PricingConfigKey, TokenPricing } from '@/lib/api/admin';
+import { StackTable } from '@/components/ui/stack-table';
 
 const PRICE_ORDER: PriceKey[] = ['fx_rate_rial_per_usd', 'fx_buffer', 'margin', 'token_cost_usd'];
 const PRICE_HINTS: Record<PriceKey, string> = {
@@ -78,6 +79,52 @@ function OtherKey({ k, onSaved }: { k: PricingConfigKey; onSaved: () => void }) 
   );
 }
 
+/** Banner: is the monthly token-price review due? One click records the sign-off. */
+function ReviewCadence({ onReviewed }: { onReviewed: () => void }) {
+  const apis = useApis();
+  const { toast } = useFeedback();
+  const review = useResource(() => apis.admin.pricingReview(), [apis]);
+  const [busy, setBusy] = useState(false);
+  const r = review.data?.review;
+  if (!r) return null;
+  const below = r.opsBelowTarget.length ? ` · زیر حاشیهٔ هدف: ${r.opsBelowTarget.join('، ')}` : '';
+  const text = r.lastReviewedAt
+    ? `آخرین بازبینی ${faNum(r.daysSince ?? 0)} روز پیش (${faDate(r.lastReviewedAt)})${below}`
+    : `نرخ‌ها هنوز بازبینی نشده‌اند${below}`;
+  return (
+    <Alert
+      tone={r.due ? 'warning' : 'success'}
+      action={
+        <Button
+          size="sm"
+          variant={r.due ? 'primary' : 'outline'}
+          loading={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await apis.admin.acknowledgePricingReview();
+              toast('بازبینی ماهانه ثبت شد.', 'success');
+              await review.reload();
+              onReviewed();
+            } catch (err) {
+              toast(errorText(err), 'error');
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          نرخ‌ها را بازبینی کردم
+        </Button>
+      }
+    >
+      <span data-testid="pricing-review-cadence">
+        {r.due ? 'بازبینی ماهانهٔ نرخ توکن (نرخ ارز، بافر نوسان، حاشیه) سررسید شده است. ' : 'بازبینی ماهانهٔ نرخ‌ها به‌روز است. '}
+        {text}
+      </span>
+    </Alert>
+  );
+}
+
 export function PricingPage() {
   const apis = useApis();
   const { toast, confirm } = useFeedback();
@@ -123,6 +170,7 @@ export function PricingPage() {
     <div className="flex flex-col gap-6">
       <PageHeader eyebrow={<Badge tone="danger">مدیریت</Badge>} title="پیکربندی قیمت‌گذاری" description="قیمت توکن = هزینهٔ دلاری × نرخ ارز × (۱ + بافر) × ضریب سود، گرد به ۱۰ ریال" />
       {res.error ? <Alert tone="danger">{res.error}</Alert> : null}
+      <ReviewCadence key={history.data?.items[0]?.changedAt ?? 'none'} onReviewed={() => void history.reload()} />
       {!current || !before || !after ? (
         <Skeleton className="h-72 w-full rounded-2xl" />
       ) : (
@@ -227,7 +275,7 @@ export function PricingPage() {
         <CardHeader title="تاریخچهٔ تغییرات" />
         {history.data?.items.length ? (
           <TableWrap className="mt-3">
-            <table className="w-full">
+            <StackTable>
               <thead>
                 <tr>
                   <th className={thClass}>کلید</th>
@@ -254,7 +302,7 @@ export function PricingPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </StackTable>
           </TableWrap>
         ) : (
           <p className="mt-3 text-sm text-fg-muted">هنوز تغییری ثبت نشده است.</p>

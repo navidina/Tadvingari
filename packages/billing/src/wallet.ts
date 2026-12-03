@@ -5,6 +5,7 @@ import {
   eq,
   gt,
   isNotNull,
+  jobs,
   lt,
   lte,
   or,
@@ -595,11 +596,20 @@ export async function expireGrants(db: DbOrTx, now: Date = new Date()): Promise<
 /** Release active reservations whose TTL passed (worker crashed / job lost). Returns the count. */
 export async function expireStaleReservations(db: DbOrTx, now: Date = new Date()): Promise<number> {
   const stale = await db
-    .select({ id: tokenReservations.id })
+    .select({ id: tokenReservations.id, amount: tokenReservations.amount, jobStatus: jobs.status, tokensCharged: jobs.tokensCharged })
     .from(tokenReservations)
+    .leftJoin(jobs, eq(jobs.id, tokenReservations.jobId))
     .where(and(eq(tokenReservations.status, 'active'), isNotNull(tokenReservations.expiresAt), lt(tokenReservations.expiresAt, now)));
   let n = 0;
   for (const r of stale) {
+    if (r.jobStatus === 'succeeded') {
+      // The job delivered but its settle never landed (crash / DB blip after markSucceeded):
+      // charge what the job recorded instead of refunding a finished, paid result.
+      const charge = Math.max(0, Math.min(r.tokensCharged ?? 0, r.amount));
+      const res = await settle(db, r.id, charge, { now }).catch(() => null);
+      if (res && !res.alreadySettled) n += 1;
+      continue;
+    }
     const res = await release(db, r.id, 'ttl_expired', { now, status: 'expired' });
     if (res.released > 0) n += 1;
   }

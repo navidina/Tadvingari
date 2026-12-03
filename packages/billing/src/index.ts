@@ -55,10 +55,15 @@ export {
   queuePriority,
   recordRenderMinutes,
   recordRenderUsage,
+  holdRenderQuota,
+  refundRenderHold,
   refundRenderSeconds,
+  RENDER_QUOTA_INPUT_KEY,
+  settleRenderQuota,
   watermarkRequired,
   type ExportPolicy,
   type PlanSubject,
+  type RenderQuotaHold,
 } from './entitlements';
 export {
   estimateOp,
@@ -76,6 +81,10 @@ export {
   PRICING_KEYS,
   pricingFromConfig,
   pricingReview,
+  pricingReviewStatus,
+  acknowledgePricingReview,
+  PRICING_REVIEW_INTERVAL_DAYS,
+  PRICING_REVIEW_KEYS,
   readPricingConfig,
   recomputePackagePrices,
   setPricingConfig,
@@ -84,6 +93,7 @@ export {
   type OpEstimate,
   type OpReview,
   type PricingReview,
+  type PricingReviewStatus,
   type TokenPackageRow,
 } from './pricing';
 export * from './gateways/index';

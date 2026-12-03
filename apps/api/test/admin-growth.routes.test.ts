@@ -241,6 +241,27 @@ describe('waitlist', () => {
     expect(csv.body).toContain(`"'=HYPERLINK(""http://x"")"`);
     expect(csv.body).toContain('رضا');
   });
+
+  it('records «ready to pre-buy» (phase-0 gate), also for a returning visitor, and counts it in the KPIs', async () => {
+    const fresh = await t.app.inject({ method: 'POST', url: '/v1/waitlist', payload: { phone: '09357770001', presale: true }, remoteAddress: ip() });
+    expect(fresh.statusCode, fresh.body).toBe(201);
+    // Joined earlier without it, ticks it on a second visit.
+    await t.app.inject({ method: 'POST', url: '/v1/waitlist', payload: { phone: '09357770002' }, remoteAddress: ip() });
+    const back = await t.app.inject({ method: 'POST', url: '/v1/waitlist', payload: { phone: '09357770002', presale: true }, remoteAddress: ip() });
+    expect(back.json().alreadyJoined).toBe(true);
+    const rows = await t.db.select({ phone: schema.waitlistEntries.phone, presale: schema.waitlistEntries.presale }).from(schema.waitlistEntries).where(eq(schema.waitlistEntries.presale, true));
+    expect(rows.map((r) => r.phone).sort()).toEqual(['09357770001', '09357770002']);
+    expect((await t.app.inject({ method: 'POST', url: '/v1/waitlist', payload: { phone: '09357770003', presale: 'yes' }, remoteAddress: ip() })).statusCode).toBe(400);
+
+    const list = await t.app.inject({ url: '/v1/admin/waitlist?presale=true', headers: A() });
+    expect(list.json().presale).toBe(2);
+    expect(list.json().items).toHaveLength(2);
+    const csv = await t.app.inject({ url: '/v1/admin/waitlist.csv?presale=true', headers: A() });
+    expect(csv.body.split('\n')[0]).toContain(',presale');
+    expect(csv.body).toContain('09357770001');
+    const kpis = await t.app.inject({ url: '/v1/admin/kpis', headers: A() });
+    expect(kpis.json().waitlist.presaleIntent).toBe(2);
+  });
 });
 
 describe('analytics ingestion', () => {

@@ -9,7 +9,7 @@ import { AppError, idParamSchema, normalizePersian } from '@tadvingari/shared';
 import { validate, parse } from '../../lib/validate';
 import { writeAudit } from '../../services/audit';
 import { byteLimiter, cleanFilename } from '../../services/editor/assets';
-import { assertUuid, contextPlan } from '../../services/editor/common';
+import { assertUuid, contextPlan, ownerContext } from '../../services/editor/common';
 import {
   attachMusicFile,
   createMusicTrack,
@@ -81,8 +81,15 @@ async function loadTrack(req: FastifyRequest, id: string): Promise<MusicRow> {
 const musicRoutes: FastifyPluginAsync = async (app) => {
   app.get('/_health', async () => ({ ok: true, area: 'music' }));
 
+  /**
+   * Plan entitlements of the viewer's workspace: the team in `X-Team-Id` (membership checked) when
+   * given — the editor lists music for a team project in that team's context, matching the plan
+   * export checks premium music against — otherwise the personal plan.
+   */
   async function viewerEntitlements(req: FastifyRequest) {
-    return req.user ? (await contextPlan(app, { userId: req.user.id, teamId: null })).entitlements : null;
+    if (!req.user) return null;
+    const ctx = await ownerContext(req, 'projects.view');
+    return (await contextPlan(app, { userId: ctx.userId, teamId: ctx.teamId })).entitlements;
   }
 
   app.get('/', { preHandler: app.optionalUser }, async (req) => {

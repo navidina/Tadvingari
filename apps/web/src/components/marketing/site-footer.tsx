@@ -27,6 +27,7 @@ const COLUMNS = [
       { href: '/terms', label: 'شرایط استفاده' },
       { href: '/privacy', label: 'حریم خصوصی' },
       { href: '/content-policy', label: 'سیاست محتوا' },
+      { href: '/licenses', label: 'مجوزهای متن‌باز' },
     ],
   },
 ];

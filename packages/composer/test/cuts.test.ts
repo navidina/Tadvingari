@@ -196,4 +196,24 @@ describe('applyCutsToDoc', () => {
       [0, 1],
     ]);
   });
+
+  it('plays an ignoreCuts voice-over whole from its remapped start (cuts do not chop it)', () => {
+    const doc = videoDoc();
+    doc.tracks.push({
+      id: 'vo-track',
+      kind: 'audio',
+      clips: [
+        { id: 'vo', kind: 'audio', assetId: 'voice', start: 0, duration: 6, mediaStart: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0.1, ignoreCuts: true },
+        { id: 'vo2', kind: 'audio', assetId: 'voice2', start: 7.5, duration: 1, mediaStart: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, ignoreCuts: true },
+      ],
+    });
+    const out = applyCutsToDoc(doc);
+    const vo = out.tracks[1]!.clips;
+    expect(vo).toHaveLength(2);
+    expect(vo[0]).toMatchObject({ id: 'vo', start: 0, duration: 6, mediaStart: 0, fadeOut: 0.1 });
+    // A start inside a removed range moves to where the range was removed.
+    expect(vo[1]).toMatchObject({ id: 'vo2', start: 5, duration: 1 });
+    // The footage itself is still cut.
+    expect(out.tracks[0]!.clips).toHaveLength(3);
+  });
 });

@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { emptyProjectDoc } from '@tadvingari/shared';
-import { createTestDatabase, type TestDatabase } from '../src/testing';
+import { createTestDatabase, dropDatabase, type TestDatabase } from '../src/testing';
 import { and, eq, schema, seedDatabase, sql } from '../src/index';
 
 let t: TestDatabase;
@@ -31,6 +31,29 @@ describe('createTestDatabase', () => {
     const { rows } = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [other.name]);
     await client.end();
     expect(rows).toHaveLength(0);
+  });
+
+  it('dropDatabase falls back to a plain DROP when FORCE may not terminate an autovacuum worker', async () => {
+    const denied = Object.assign(new Error('permission denied to terminate process'), { code: '42501' });
+    const busy = Object.assign(new Error('database is being accessed by other users'), { code: '55006' });
+    const seen: string[] = [];
+    let plainCalls = 0;
+    const query = async (sqlText: string) => {
+      seen.push(sqlText);
+      if (sqlText.endsWith('WITH (FORCE)')) throw denied;
+      if (++plainCalls === 1) throw busy;
+    };
+    await dropDatabase('postgres://x@localhost/x', 't_x"y', { query, delayMs: 1 });
+    expect(seen).toEqual([
+      'DROP DATABASE IF EXISTS "t_x""y" WITH (FORCE)',
+      'DROP DATABASE IF EXISTS "t_x""y"',
+      'DROP DATABASE IF EXISTS "t_x""y" WITH (FORCE)',
+      'DROP DATABASE IF EXISTS "t_x""y"',
+    ]);
+
+    const other = Object.assign(new Error('boom'), { code: 'XX000' });
+    await expect(dropDatabase('postgres://x@localhost/x', 't_z', { query: async () => { throw other; } })).rejects.toBe(other);
+    await expect(dropDatabase('postgres://x@localhost/x', 't_z', { query: async () => { throw denied; }, attempts: 2, delayMs: 1 })).rejects.toBe(denied);
   });
 });
 
@@ -68,6 +91,22 @@ describe('seed', () => {
     expect(ledger).toHaveLength(1);
     expect(ledger[0]!.balanceAfter).toBe(1000);
 
+    // Every optional pricing key read by billing/referrals is seeded with the code default, and the
+    // old single referral key (read by nothing) is gone.
+    const config = new Map((await t.db.select().from(schema.pricingConfig)).map((r) => [r.key, r.value]));
+    expect(Object.fromEntries(
+      ['hd_export_tokens_per_minute', 'marketplace_earning_hold_days', 'marketplace_min_payout_rial', 'referral_referrer_tokens', 'referral_referee_tokens', 'referral_bonus_expiry_days', 'affiliate_commission_hold_days'].map((k) => [k, config.get(k)]),
+    )).toEqual({
+      hd_export_tokens_per_minute: 1,
+      marketplace_earning_hold_days: 7,
+      marketplace_min_payout_rial: 5_000_000,
+      referral_referrer_tokens: 20,
+      referral_referee_tokens: 5,
+      referral_bonus_expiry_days: 90,
+      affiliate_commission_hold_days: 14,
+    });
+    expect(config.has('referral_reward_tokens')).toBe(false);
+
     const music = await t.db.select().from(schema.musicTracks);
     expect(music.length).toBeGreaterThanOrEqual(10);
     expect(music.some((m) => m.kind === 'sfx')).toBe(true);
@@ -81,6 +120,18 @@ describe('schema constraints & types', () => {
     const [w] = await t.db.insert(schema.wallets).values({ ownerType: 'user', userId: u!.id }).returning();
     await expect(t.db.update(schema.wallets).set({ reserved: 5 }).where(eq(schema.wallets.id, w!.id))).rejects.toThrow();
     await expect(t.db.insert(schema.wallets).values({ ownerType: 'user', userId: u!.id })).rejects.toThrow();
+  });
+
+  it('allows one ledger row per wallet and idempotency key', async () => {
+    const [u] = await t.db.insert(schema.users).values({ phone: '09350000003' }).returning();
+    const [w] = await t.db.insert(schema.wallets).values({ ownerType: 'user', userId: u!.id }).returning();
+    const [u2] = await t.db.insert(schema.users).values({ phone: '09350000004' }).returning();
+    const [w2] = await t.db.insert(schema.wallets).values({ ownerType: 'user', userId: u2!.id }).returning();
+    const row = (walletId: string, meta: Record<string, unknown> | null) => ({ walletId, type: 'adjust' as const, amount: 0, balanceAfter: 0, meta });
+    await t.db.insert(schema.walletTransactions).values(row(w!.id, { idempotencyKey: 'k1' }));
+    await expect(t.db.insert(schema.walletTransactions).values(row(w!.id, { idempotencyKey: 'k1', other: true }))).rejects.toThrow();
+    // Same key on another wallet, rows without a key and different keys are fine.
+    await t.db.insert(schema.walletTransactions).values([row(w2!.id, { idempotencyKey: 'k1' }), row(w!.id, { idempotencyKey: 'k2' }), row(w!.id, null), row(w!.id, null), row(w!.id, { op: 'x' })]);
   });
 
   it('round-trips projects with jsonb ProjectDoc and current version', async () => {

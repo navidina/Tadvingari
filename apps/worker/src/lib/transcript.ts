@@ -28,6 +28,11 @@ export interface TranscribeOptions {
   spellFix?: boolean;
   /** Progress range [from, to] reported while transcribing. */
   progress?: [number, number];
+  /**
+   * Called with the measured length of the audio before the paid STT call (e.g. to check the
+   * token hold covers it: assertReservationCovers).
+   */
+  beforeSpend?: (seconds: number) => Promise<void>;
 }
 
 /**
@@ -46,8 +51,12 @@ export async function transcribeFile(ctx: ProcessorContext, mediaFile: string, o
   await ctx.progress(at(0.05), 'در حال آماده‌سازی صدا');
   const wav = path.join(await ctx.workDir(), `stt-${Date.now().toString(36)}.wav`);
   await extractAudio(mediaFile, wav, { format: 'wav', sampleRate: 16000, mono: true, signal: ctx.signal });
+  // The decoded audio is the real length; the container header (info.durationSec) can be forged.
+  const measured = await probe(wav, { signal: ctx.signal }).then((w) => w.durationSec).catch(() => 0);
+  const realSec = Math.max(info.durationSec, measured);
+  await opts.beforeSpend?.(realSec);
   await ctx.progress(at(0.2), 'در حال تبدیل گفتار به متن');
-  const stt = await ctx.runtime.ai.stt.transcribe({ filePath: wav, language: opts.language, durationSec: info.durationSec }, ctx.signal);
+  const stt = await ctx.runtime.ai.stt.transcribe({ filePath: wav, language: opts.language, durationSec: realSec }, ctx.signal);
   let words = segmentsToWords(stt.segments);
   if (opts.language !== 'en') words = normalizeTranscriptWords(words);
   let costUsd = stt.costUsd;
@@ -68,7 +77,7 @@ export async function transcribeFile(ctx: ProcessorContext, mediaFile: string, o
   await ctx.progress(at(1), 'متن آماده شد');
   return {
     language: opts.language,
-    durationSec: stt.durationSec || info.durationSec,
+    durationSec: Math.max(stt.durationSec || 0, realSec),
     words,
     segments,
     text: wordsToText(words),
@@ -133,7 +142,7 @@ export async function ensureTranscript(
   ctx: ProcessorContext,
   asset: Pick<AssetRow, 'id' | 'durationSec'>,
   file: () => Promise<string>,
-  opts: { language: Language; projectId: string | null; userId: string | null; progress?: [number, number] },
+  opts: { language: Language; projectId: string | null; userId: string | null; progress?: [number, number]; beforeSpend?: (seconds: number) => Promise<void> },
 ): Promise<EnsuredTranscript> {
   const existing = await latestTranscript(ctx.runtime.db, asset.id, opts.language);
   if (existing && existing.segments.length) {
@@ -146,7 +155,12 @@ export async function ensureTranscript(
       reused: true,
     };
   }
-  const result = await transcribeFile(ctx, await file(), { language: opts.language, spellFix: true, ...(opts.progress ? { progress: opts.progress } : {}) });
+  const result = await transcribeFile(ctx, await file(), {
+    language: opts.language,
+    spellFix: true,
+    ...(opts.progress ? { progress: opts.progress } : {}),
+    ...(opts.beforeSpend ? { beforeSpend: opts.beforeSpend } : {}),
+  });
   const row = await saveTranscript(ctx.runtime.db, { asset, projectId: opts.projectId, jobId: ctx.jobId, userId: opts.userId, result });
   return { transcriptId: row.id, segments: result.segments, durationSec: result.durationSec, costUsd: result.costUsd, provider: result.provider, reused: false };
 }

@@ -1,0 +1,76 @@
+# Self-hosted Persian TTS (services/tts-piper, Piper voices). Opt-in: add this file to
+# kustomization.yaml and set TTS_PROVIDER=http, TTS_BASE_URL=http://tts-piper:8002 in the configmap.
+# Voice files (<model>.onnx + .onnx.json) are loaded from the PVC; pre-populate it
+# (services/tts-piper/README.md, "Voices") because the model hub may be unreachable.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tts-piper
+  namespace: tadvingari
+  labels:
+    app.kubernetes.io/name: tts-piper
+    app.kubernetes.io/part-of: tadvingari
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tts-piper
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tts-piper
+        app.kubernetes.io/part-of: tadvingari
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: tts
+          image: registry.example.ir/tadvingari/tts-piper:IMAGE_TAG
+          ports:
+            - { name: http, containerPort: 8002 }
+          env:
+            - { name: PIPER_VOICES_DIR, value: /models }
+            - { name: PIPER_PRELOAD, value: fa-mina }
+            - { name: PORT, value: "8002" }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests: { cpu: "1", memory: 1Gi }
+            limits: { cpu: "2", memory: 2Gi }
+          volumeMounts:
+            - { name: voices, mountPath: /models }
+      volumes:
+        - name: voices
+          persistentVolumeClaim: { claimName: piper-voices }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: piper-voices
+  namespace: tadvingari
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests: { storage: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tts-piper
+  namespace: tadvingari
+  labels:
+    app.kubernetes.io/name: tts-piper
+spec:
+  selector:
+    app.kubernetes.io/name: tts-piper
+  ports:
+    - { name: http, port: 8002, targetPort: http }

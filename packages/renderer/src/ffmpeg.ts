@@ -91,6 +91,34 @@ export async function probe(file: string, opts: FfmpegOptions = {}): Promise<Med
   };
 }
 
+/**
+ * Real length of a media file from its packets (stream-copied into the null muxer: demuxed, not
+ * decoded, so it is fast). The container's declared duration (what `probe` returns) is just a
+ * header field: browser MediaRecorder WebM files often have none (probe → 0) and a crafted header
+ * can claim 1 s for an hour of media. Returns 0 when no timed packet was found.
+ */
+export async function measureDuration(file: string, opts: FfmpegOptions & { timeoutMs?: number } = {}): Promise<number> {
+  const res = await runChecked(
+    ffmpegBin(),
+    ['-v', 'error', '-nostdin', '-i', file, '-map', '0:v:0?', '-map', '0:a:0?', '-c', 'copy', '-f', 'null', '-progress', 'pipe:1', '-nostats', '-'],
+    { signal: opts.signal, timeoutMs: opts.timeoutMs ?? 10 * 60_000 },
+  );
+  let us = 0;
+  for (const m of res.stdout.matchAll(/^out_time_(?:us|ms)=(\d+)$/gm)) us = Math.max(us, Number(m[1]));
+  return round3(us / 1e6);
+}
+
+/**
+ * `probe` with `durationSec` = max(declared, measured) (see measureDuration), so plan limits and
+ * token prices are computed from the real length. For timed media (video/audio) only.
+ */
+export async function probeMeasured(file: string, opts: FfmpegOptions = {}): Promise<MediaProbe> {
+  const info = await probe(file, opts);
+  if (!info.hasAudio && !info.hasVideo) return info;
+  const measured = await measureDuration(file, opts);
+  return measured > info.durationSec ? { ...info, durationSec: measured } : info;
+}
+
 /** Parse ffmpeg `silencedetect` stderr output into ranges (an open silence ends at `duration`). */
 export function parseSilenceDetect(stderr: string, duration: number): SilenceRange[] {
   const out: SilenceRange[] = [];

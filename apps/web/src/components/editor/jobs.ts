@@ -1,7 +1,10 @@
 /*
- * Live job progress: Server-Sent Events from `GET /v1/jobs/:id/events` (authorized with a
- * short-lived job-scoped stream token), falling back to polling `GET /v1/jobs/:id` when the
- * stream cannot be opened or keeps failing (proxies that buffer SSE, expired tokens).
+ * Live job progress: Server-Sent Events from `GET /v1/jobs/:id/events`, authorized with a
+ * short-lived job-scoped token from `POST /v1/jobs/:id/stream-token`. The access JWT never goes
+ * into the URL (URLs end up in proxy and access logs). When the server closes the stream before
+ * the job finished (the stream token expired, a deploy), a fresh token is minted and the stream
+ * reopened; after repeated failures (proxies that buffer SSE) it falls back to polling
+ * `GET /v1/jobs/:id`.
  */
 import { isTerminalJobStatus, jobProgressEventSchema, type JobProgressEvent, type JobStatus } from '@tadvingari/shared';
 import type { EditorApi, JobView } from './api';
@@ -55,6 +58,14 @@ export function parseProgressData(data: string): JobProgressEvent | null {
   }
 }
 
+/** Events URL path for a stream token (only the job-scoped token, never the access JWT). */
+export function jobEventsPath(jobId: string, streamToken: string): string {
+  return `/v1/jobs/${encodeURIComponent(jobId)}/events?streamToken=${encodeURIComponent(streamToken)}`;
+}
+
+/** How many times a closed stream is reopened with a fresh token before switching to polling. */
+export const MAX_STREAM_RENEWALS = 3;
+
 /** Watch a job until it finishes. Returns a function that stops watching. */
 export function watchJob(api: EditorApi, jobId: string, opts: WatchJobOptions): () => void {
   let stopped = false;
@@ -62,6 +73,7 @@ export function watchJob(api: EditorApi, jobId: string, opts: WatchJobOptions): 
   let source: EventSource | null = null;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let streamErrors = 0;
+  let renewals = 0;
   let lastProgress = -1;
   let lastStatus: JobStatus | null = null;
   const pollMs = opts.pollMs ?? 2000;
@@ -99,26 +111,34 @@ export function watchJob(api: EditorApi, jobId: string, opts: WatchJobOptions): 
     if (!stopped && !finished) pollTimer = setTimeout(() => void poll(), pollMs);
   };
 
-  const startStream = async () => {
+  const startStream = async (): Promise<void> => {
     if (!ES) return void poll();
     try {
-      const { url } = await api.streamToken(jobId);
+      const { streamToken } = await api.streamToken(jobId);
       if (stopped || finished) return;
-      source = new ES(api.client.url(url));
-      source.onmessage = (ev: MessageEvent<string>) => {
+      const es = new ES(api.client.url(jobEventsPath(jobId, streamToken)));
+      source = es;
+      streamErrors = 0;
+      es.onmessage = (ev: MessageEvent<string>) => {
         streamErrors = 0;
         const e = parseProgressData(ev.data);
         if (e) emit(snapshotFromEvent(e));
       };
-      source.onerror = () => {
+      es.onerror = () => {
+        if (source !== es) return;
         streamErrors++;
-        // The server closes the stream after the terminal event; anything else retries
-        // automatically. After repeated failures switch to polling.
-        if (streamErrors >= 3 || source?.readyState === 2) {
-          source?.close();
-          source = null;
-          if (!finished) void poll();
-        }
+        // EventSource retries network errors by itself (readyState CONNECTING). CLOSED means the
+        // server refused or ended the stream before the terminal event: typically an expired
+        // stream token, so mint a new one. Too many failures: poll instead.
+        const closed = es.readyState === 2;
+        if (!closed && streamErrors < 3) return;
+        es.close();
+        source = null;
+        if (stopped || finished) return;
+        if (closed && renewals < MAX_STREAM_RENEWALS) {
+          renewals++;
+          void startStream();
+        } else void poll();
       };
     } catch {
       void poll();
@@ -131,3 +151,25 @@ export function watchJob(api: EditorApi, jobId: string, opts: WatchJobOptions): 
     cleanup();
   };
 }
+
+/** Statuses of jobs the editor follows again after a reload. */
+export const RESUMABLE_JOB_STATUSES = ['running', 'queued', 'awaiting_confirmation'] as const;
+
+/**
+ * Jobs of a project that are still in progress (page reload during a transcription or render).
+ * Listed in the project's workspace: team jobs carry the team id and the API lists them only in
+ * that team's context. A failing status query is skipped (non-critical).
+ */
+export async function listResumableJobs(api: Pick<EditorApi, 'listJobs'>, projectId: string, teamId: string | null): Promise<JobView[]> {
+  const out: JobView[] = [];
+  for (const status of RESUMABLE_JOB_STATUSES) {
+    try {
+      const res = await api.listJobs({ projectId, status }, { teamId });
+      out.push(...res.items);
+    } catch {
+      // non-critical
+    }
+  }
+  return out;
+}
+

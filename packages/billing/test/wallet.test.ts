@@ -303,6 +303,21 @@ describe('expiry and lot ordering', () => {
     expect(await getReservation(db, r.id)).toMatchObject({ status: 'expired' });
     expect((await getBalance(db, walletId)).reserved).toBe(0);
   });
+
+  it('expireStaleReservations charges (not refunds) a reservation whose job succeeded but never settled', async () => {
+    const walletId = await freshWallet();
+    const now = new Date();
+    await credit(db, { walletId, amount: 10, source: 'purchase', now });
+    const [job] = await db.insert(schema.jobs).values({ type: 'tts', queue: 'ai', status: 'succeeded', input: {}, tokensReserved: 4, tokensCharged: 3 }).returning();
+    const r = await reserve(db, { walletId, amount: 4, op: 'tts', jobId: job!.id, ttlSec: 60, now });
+    // The worker crashed between markSucceeded and settle; the sweep finds the stale hold.
+    expect(await expireStaleReservations(db, new Date(now.getTime() + 120_000))).toBe(1);
+    expect(await getReservation(db, r.id)).toMatchObject({ status: 'settled' });
+    const bal = await getBalance(db, walletId);
+    expect(bal.reserved).toBe(0);
+    expect(bal.balance).toBe(7);
+    expect((await auditWallet(db, walletId)).ok).toBe(true);
+  });
 });
 
 describe('debit and ledger listing', () => {

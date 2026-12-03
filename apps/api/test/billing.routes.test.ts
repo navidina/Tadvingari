@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { credit, getOrCreateWallet, onPaymentSucceeded, type PaymentSucceededEvent } from '@tadvingari/billing';
-import { schema } from '@tadvingari/db';
+import { eq, schema } from '@tadvingari/db';
 import { createTestApp, type TestApp, type TestUser } from './helpers';
 
 let t: TestApp;
@@ -271,6 +271,20 @@ describe('admin billing tools', () => {
     expect(margin).toMatchObject({ target: 0.6, byType: expect.any(Array) });
     await t.app.inject({ method: 'PUT', url: '/v1/billing/admin/pricing-config/margin', headers: t.auth(admin), payload: { value: 2.5 } });
   });
+
+  it('signs off the monthly pricing review (admin only, audited)', async () => {
+    const admin = await t.createUser({ role: 'admin' });
+    const user = await t.createUser();
+    expect((await t.app.inject({ method: 'POST', url: '/v1/billing/admin/pricing-review/ack', headers: t.auth(user), payload: {} })).statusCode).toBe(403);
+    const ack = await t.app.inject({ method: 'POST', url: '/v1/billing/admin/pricing-review/ack', headers: t.auth(admin), payload: { note: 'نرخ ارز بازار آزاد بررسی شد' } });
+    expect(ack.statusCode, ack.body).toBe(200);
+    expect(ack.json().review).toMatchObject({ due: false, daysSince: 0, intervalDays: 30 });
+    const review = (await t.app.inject({ url: '/v1/billing/admin/pricing-review', headers: t.auth(admin) })).json();
+    expect(review.review.lastReviewedAt).toBe(ack.json().review.lastReviewedAt);
+    const audit = await t.db.select().from(schema.auditLog).where(eq(schema.auditLog.action, 'admin.pricing_reviewed'));
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.meta).toMatchObject({ note: 'نرخ ارز بازار آزاد بررسی شد' });
+  });
 });
 
 describe('marketplace routes', () => {
@@ -331,7 +345,8 @@ describe('marketplace routes', () => {
     const earnings = (await t.app.inject({ url: '/v1/marketplace/earnings', headers: t.auth(author) })).json();
     expect(earnings.summary).toMatchObject({ sales: 1, availableRial: 0 });
     expect(earnings.summary.pendingRial).toBeGreaterThan(0);
-    expect(earnings.items[0]).toMatchObject({ amountTokens: 21, status: 'pending' });
+    // 30 tokens = 10 free monthly-gift + 20 purchased: the author earns 70% of the paid 20 only.
+    expect(earnings.items[0]).toMatchObject({ amountTokens: 14, status: 'pending' });
     const payout = await t.app.inject({ method: 'POST', url: '/v1/marketplace/payouts', headers: t.auth(author), payload: { iban: 'IR062960000000100324200001', accountHolder: 'طراح' } });
     expect(payout.statusCode).toBe(400);
     expect((await t.app.inject({ url: '/v1/marketplace/mine', headers: t.auth(author) })).json().items[0]).toMatchObject({ salesCount: 1, revenueTokens: 30 });

@@ -30,6 +30,12 @@ export interface SignedUploadOptions {
   expiresInSec?: number;
   /** Upper bound enforced by the upload endpoint/policy. */
   maxBytes?: number;
+  /**
+   * Exact body size (the size the client declared). S3 signs it, so the presigned PUT refuses any
+   * other Content-Length (presigned PUTs cannot express an upper bound); the local driver enforces
+   * `maxBytes` instead.
+   */
+  contentLength?: number;
 }
 
 export interface SignedUpload {
@@ -58,6 +64,12 @@ export interface ObjectStorage {
   getSignedUploadUrl(key: string, opts: SignedUploadOptions): Promise<SignedUpload>;
   getSignedDownloadUrl(key: string, opts?: SignedDownloadOptions): Promise<string>;
   deleteObject(key: string): Promise<void>;
+  /**
+   * Copy an object to another key (server-side on S3, a file copy on disk). Used to move a
+   * validated upload out of its signed staging key, so later writes through a still-valid upload
+   * URL can never replace bytes that were already sniffed and probed.
+   */
+  copyObject(srcKey: string, destKey: string, opts?: PutObjectOptions): Promise<PutObjectResult>;
   exists(key: string): Promise<boolean>;
   stat(key: string): Promise<ObjectStat | null>;
   /** Local driver only: absolute path of the object on disk (lets the renderer symlink media). */

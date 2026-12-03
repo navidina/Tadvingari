@@ -18,7 +18,7 @@ import { storeAsset } from '../lib/assets';
 import { ownerPlan, sumUsd, tokensFor } from '../lib/billing';
 import { audioClip, imageClip, motionClip, musicTrack, newDoc, pickMusic, track, withTracks } from '../lib/doc';
 import { downloadImage } from '../lib/fetch';
-import { enqueueFollowUpRender } from '../lib/jobs';
+import { enqueueFollowUpRender, stableUuid } from '../lib/jobs';
 import { mediaDuration, toM4a, writeBytes } from '../lib/media';
 import { requireUserId, type JobOwner } from '../lib/owner';
 import { createProject, effectiveDuration, loadProject, updateProjectDoc } from '../lib/projects';
@@ -92,7 +92,8 @@ export const processTextToVideo: JobProcessor<'text_to_video'> = async (ctx) => 
   const owner: JobOwner & { userId: string } = { userId, teamId: ctx.payload.teamId ?? null };
   const project = input.projectId ? await loadProject(runtime.db, owner, input.projectId) : null;
   const plan = await ownerPlan(runtime.db, owner, runtime.now());
-  const allowPrivate = runtime.env.NODE_ENV !== 'production';
+  // SSRF: product pages/images on private or loopback hosts only with ALLOW_PRIVATE_FETCH (tests).
+  const allowPrivate = runtime.env.ALLOW_PRIVATE_FETCH;
   const dir = await ctx.workDir();
 
   let product: ProductInfo | undefined;
@@ -182,6 +183,7 @@ export const processTextToVideo: JobProcessor<'text_to_video'> = async (ctx) => 
     { durationSec: total, signal: ctx.signal },
   );
   const voiceM4a = await toM4a(voiceWav, path.join(dir, 'voiceover.m4a'), ctx.signal);
+  await ctx.commit(75, 'در حال ذخیرهٔ صدا');
   const voice = await storeAsset(runtime, {
     owner,
     kind: 'audio',
@@ -216,12 +218,18 @@ export const processTextToVideo: JobProcessor<'text_to_video'> = async (ctx) => 
     const v = await updateProjectDoc(runtime.db, owner, project.id, 'ساخت ویدیو از متن', (current) => ({ ...doc, brandKitId: current.brandKitId ?? null }));
     saved = { projectId: project.id, ...v };
   } else {
-    saved = await createProject(runtime.db, owner, { title: script.title, doc, label: 'ساخت ویدیو از متن' });
+    saved = await createProject(runtime.db, owner, { title: script.title, doc, label: 'ساخت ویدیو از متن', id: stableUuid(`${ctx.jobId}:project`) });
   }
 
   let renderJobId: string | undefined;
   if (input.autoRender) {
-    const r = await enqueueFollowUpRender(runtime, owner, { projectId: saved.projectId, versionId: saved.versionId, durationSec: effectiveDuration(saved.doc), parentJobId: ctx.jobId });
+    const r = await enqueueFollowUpRender(runtime, owner, {
+      projectId: saved.projectId,
+      versionId: saved.versionId,
+      durationSec: effectiveDuration(saved.doc),
+      parentJobId: ctx.jobId,
+      jobId: stableUuid(`${ctx.jobId}:render`),
+    });
     if (r.jobId) renderJobId = r.jobId;
     else ctx.log.info({ skipped: r.skipped }, 'auto render skipped');
   }

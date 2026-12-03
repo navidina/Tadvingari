@@ -18,6 +18,12 @@ export interface SessionInfo {
   current: boolean;
 }
 
+/** Opt-in donation of caption corrections (privacy policy §3.4). */
+export interface DataConsent {
+  captionCorrections: boolean;
+  grantedAt: string | null;
+}
+
 export function createAccountApi(client: ApiClient) {
   return {
     me: () => client.get<MeExtended>('/v1/users/me'),
@@ -28,6 +34,9 @@ export function createAccountApi(client: ApiClient) {
     requestDeletion: (reason?: string) =>
       client.post<{ deletionRequestedAt: string; deletionScheduledFor: string; messageFa: string }>('/v1/users/me/deletion-request', reason ? { reason } : {}),
     cancelDeletion: () => client.delete<{ ok: true }>('/v1/users/me/deletion-request'),
+    dataConsent: () => client.get<DataConsent>('/v1/users/me/data-consent'),
+    setDataConsent: (captionCorrections: boolean) =>
+      client.put<DataConsent & { erasedTranscripts: number; messageFa: string }>('/v1/users/me/data-consent', { captionCorrections }),
   };
 }
 

@@ -57,7 +57,8 @@ function nextPhone(): string {
 
 export async function createTestApp(prefix = 'api', opts: CreateTestAppOptions = {}): Promise<TestApp> {
   const tdb = await createTestDatabase(`api_${prefix}`, { seed: opts.seed ?? true });
-  const env = loadEnv({ NODE_ENV: 'test', LOG_LEVEL: 'silent', DATABASE_URL: tdb.url, REDIS_URL: process.env.REDIS_URL ?? 'redis://localhost:6379', ...opts.env });
+  // ALLOW_PRIVATE_FETCH: fixture webhook receivers listen on 127.0.0.1 (override with opts.env).
+  const env = loadEnv({ NODE_ENV: 'test', LOG_LEVEL: 'silent', DATABASE_URL: tdb.url, REDIS_URL: process.env.REDIS_URL ?? 'redis://localhost:6379', ALLOW_PRIVATE_FETCH: 'true', ...opts.env });
   const redis = createRedis(env.REDIS_URL, { lazyConnect: true });
   const storage = createMemoryStorage();
   const sms = new ConsoleSmsSender(() => undefined);

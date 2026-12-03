@@ -34,7 +34,7 @@ FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production \
     API_HOST=0.0.0.0 \
     API_PORT=4000 \
-    TRUST_PROXY=true \
+    TRUST_PROXY=loopback,uniquelocal \
     HYPERFRAMES_NO_TELEMETRY=1 \
     HYPERFRAMES_NO_UPDATE_CHECK=1 \
     HYPERFRAMES_SKIP_SKILLS=1 \
