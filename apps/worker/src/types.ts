@@ -19,6 +19,8 @@ export interface WorkerRuntime {
   readonly renderer: Renderer;
   queuePrefix: string;
   now(): Date;
+  /** Cancel-check interval of running jobs in ms (default 2000). */
+  cancelPollMs?: number;
 }
 
 export interface ProcessorContext<T extends JobType = JobType> {

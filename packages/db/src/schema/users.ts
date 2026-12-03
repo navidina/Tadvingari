@@ -1,4 +1,5 @@
-import { type AnyPgColumn, index, integer, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { type AnyPgColumn, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import type { InvoiceBuyer } from '@tadvingari/shared';
 import { createdAt, pk, tstz, updatedAt } from './_common';
 import { planIdEnum, userRoleEnum, userStatusEnum } from './enums';
 
@@ -19,6 +20,10 @@ export const users = pgTable(
     referralCode: text('referral_code'),
     referredById: uuid('referred_by_id').references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
     locale: text('locale').notNull().default('fa'),
+    /** Default buyer legal info for official invoices (prefills checkout). */
+    legalInfo: jsonb('legal_info').$type<InvoiceBuyer>(),
+    /** Set when the user asked to delete the account; processed after a grace period. */
+    deletionRequestedAt: tstz('deletion_requested_at'),
     lastLoginAt: tstz('last_login_at'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 /*
  * Minimal ffmpeg/ffprobe helpers used by the mock providers and adapters that need media
@@ -134,4 +137,25 @@ export async function detectVoiceActivity(
   );
   const voiced = invertRegions(parseSilenceDetect(sd.stderr, durationSec), durationSec);
   return { durationSec, meanVolumeDb, thresholdDb, voiced };
+}
+
+/** Duration of in-memory media (written to a temp file for ffprobe). */
+export async function probeBytesDurationSec(bytes: Uint8Array, ext = 'bin', signal?: AbortSignal): Promise<number> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'tadv-probe-'));
+  try {
+    const file = path.join(dir, `media.${ext}`);
+    await writeFile(file, bytes);
+    return await probeDurationSec(file, signal);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Re-encode audio to compact mono MP3 (for APIs with upload size limits). */
+export async function transcodeToMp3(inputPath: string, outputPath: string, signal?: AbortSignal): Promise<string> {
+  await runProcess(ffmpegBin(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', inputPath, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '32k', outputPath], {
+    signal,
+    timeoutMs: 15 * 60_000,
+  });
+  return outputPath;
 }

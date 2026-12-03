@@ -57,7 +57,7 @@ services/stt-whisper Python FastAPI service wrapping faster-whisper (word timest
 tools/               Phase-0 tooling: render benchmark, STT WER evaluation, load scripts.
 docs/                Product, research, legal, ops docs.
 deploy/              docker-compose, Dockerfiles, k8s/KEDA autoscaling manifests.
-third_party/         HyperFrames LICENSE, NOTICE, MODIFICATIONS.md (Apache-2.0 §4 compliance).
+third_party/         hyperframes/{LICENSE,NOTICE,MODIFICATIONS.md} (Apache-2.0 §4 compliance); root NOTICE
 ```
 
 ## Core shared types (`@tadvingari/shared`)
@@ -157,6 +157,18 @@ The renderer is behind an interface so HyperFrames can be swapped/forked (risk m
 Browser preview uses the same composer output inside an iframe with the HyperFrames runtime/player
 (`@hyperframes/player`) served from our origin; only the final export is server-rendered.
 
+Render API (implemented): worker = `compileProjectForRender(doc, { quality, watermark, resolveAsset })`
+(`@tadvingari/composer/node`) → `renderCompiledProject(runtime.renderer, project, { outFile, quality,
+signal, onProgress, timeoutMs })` (`@tadvingari/renderer`; unique temp dir, cleaned up). Failures throw
+`RenderError { code: RENDER_FAILED|RENDER_TIMEOUT|RENDER_CANCELED|RENDER_INVALID_PROJECT|RENDER_OUTPUT_INVALID,
+messageFa, retryable, details.logTail }`. Preview = `buildPreviewDocument(doc, { staticBaseUrl })` + the
+static files from `previewStaticFiles()` (see `packages/composer/PREVIEW.md`).
+`doc.cuts` are ranges of the *uncut* timeline: `applyCutsToDoc` splits video/audio clips into sub-clips
+(ids `<id>~<n>`, `mediaStart` advanced), remaps text/image/motion clips and caption words (`remapTime`).
+Hidden tracks are not rendered at all (no picture, no sound); muted tracks keep their picture.
+Text clip `animation` ids: `TEXT_ANIMATION_IDS` (+ `TEXT_ANIMATION_LABELS_FA`) from `@tadvingari/composer`.
+Render cost numbers: `docs/research/render-benchmark.md`.
+
 ## Environment variables (see `.env.example`)
 `DATABASE_URL, REDIS_URL, JWT_SECRET, STORAGE_DRIVER=local|s3, STORAGE_LOCAL_DIR, S3_*, PUBLIC_BASE_URL,
 SMS_PROVIDER=console|kavenegar, KAVENEGAR_API_KEY, PAYMENT_GATEWAY=mock|zarinpal, ZARINPAL_MERCHANT_ID,
@@ -220,6 +232,49 @@ Production refuses the dev `JWT_SECRET`. The web app reads only `NEXT_PUBLIC_API
   `reserved_after`. Balance and reserved are changed only in the same DB transaction that writes the row
   (row lock on the wallet).
 
+### Billing (`@tadvingari/billing`, implemented)
+- Wallet: `getOrCreateWallet(db, owner)`, `getBalance(db, walletId)` (sweeps expired lots; `bySource`,
+  `nextExpiry`), `credit(db, {walletId, amount, source, expiresAt?, idempotencyKey?})`, `debit(...)`
+  (instant spend, e.g. marketplace), `reserve(db, {walletId, amount, op, jobId?, userId?, ttlSec?})` →
+  `Reservation` (throws `InsufficientTokensError` = AppError `INSUFFICIENT_TOKENS`, HTTP 402, details
+  `{required, available}`), `settle(db, id, actual)`, `release(db, id, reason?)`, `expireGrants(db, now)`,
+  `expireStaleReservations`, `listTransactions` (keyset cursor), `auditWallet`. Reservations earmark lots
+  at reserve time (soonest expiry first) so tokens held before a lot expires are still charged from it.
+  Ledger rows use `clock_timestamp()` so rows of one transaction keep insertion order.
+- Grants/subscriptions: `grantMonthly` (free gift, per Jalali month), `activateSubscription` (renew =
+  extend, other plan = replace), per-cycle subscription grants anchored at the subscription start,
+  `ensureMonthlyGrants(db, {owner})` (called lazily by wallet routes), `expireSubscriptions`.
+  `users.plan`/`teams.plan` are a cache synced from subscriptions; effective plan = max(active
+  subscription, cache).
+- Entitlements: `getEffectivePlan(db, {userId, teamId?})`, `canExport(quality, plan)`,
+  `watermarkRequired`, `exportPolicy`/`getExportPolicy` (free 1080p costs `hd_export_tokens_per_minute`
+  tokens/started minute, no watermark), `assertTemplateAccess` (premium → `PLAN_REQUIRED`),
+  `queuePriority`, render quota `getRenderQuota` / `checkRenderQuota` / `consumeRenderQuota` (atomic) /
+  `recordRenderUsage` / `recordRenderMinutes` / `refundRenderSeconds` (QUOTA_EXCEEDED = 402).
+- Pricing: `getTokenPricing`, `estimateOp`, `listTokenPackages` (live price, volume discount),
+  `setPricingConfig` (+ `pricing_config_history`), `pricingReview`, `jobGrossMargin`,
+  `grossMarginReport`. Extra optional `pricing_config` keys (code defaults when absent):
+  `hd_export_tokens_per_minute` (1), `marketplace_earning_hold_days` (7), `marketplace_min_payout_rial`
+  (5,000,000).
+- Payments: `PaymentGateway {name, request, verify}`; `MockGateway` (local page
+  `GET /v1/payments/mock/pay?authority=…[&result=ok|fail]`), `ZarinpalGateway` (v4 REST, sandbox host
+  switch, 100/101). `startPackageCheckout` / `startSubscriptionCheckout` (amount = price + VAT) →
+  `finalizePayment` (idempotent; credits with key `payment:<id>`, issues the invoice).
+  **`onPaymentSucceeded(handler)`** registers a callback run once per successful payment after commit
+  (referrals hook); handler errors are logged, never fail the payment.
+- Invoices: number `<jalaliYear>-<seq 6>` gap-free per fiscal year, VAT rate stored per invoice
+  (`pricing_config.vat_percent`, else env `VAT_PERCENT`), `renderInvoiceHtml` (printable RTL, no external
+  resources).
+- Marketplace: submit → `review` → approve/reject; purchase with tokens; author earning = floor(price ×
+  share%) tokens valued in Rial at sale time, payable after the hold period; payouts to a validated IBAN.
+- `runBillingMaintenance(db, now)` (idempotent housekeeping: stale reservations, subscription
+  expiry/grants, lot expiry, earnings release) must be scheduled periodically by the worker/cron.
+- API: team context = header `X-Team-Id` (or `teamId` in query/body) with a membership + role check
+  (`resolveBillingContext(app, req, permission)` in `apps/api/src/routes/wallet/context.ts`, reusable by
+  other areas such as `ai`). The payment callback redirects browsers to `${WEB_BASE_URL}/billing/result
+  ?status=paid|already_paid|canceled|failed|error&paymentId=…`; JSON with `Accept: application/json`
+  or `format=json`. Invoice HTML opens in a new tab via `GET /v1/invoices/:id/link` (15-min signed URL).
+
 ### Queue (`@tadvingari/queue`)
 - Queue names come from `queueForJobType(type)` (`render` or `ai`). The BullMQ job id **equals the DB
   `jobs.id`**, so cancel/inspect work from either side. Payload: `JobPayload<T>` = `{ jobId, type, input,
@@ -246,6 +301,54 @@ Production refuses the dev `JWT_SECRET`. The web app reads only `NEXT_PUBLIC_API
   gives `{ app, db, redis, storage (MemoryStorage), sms (ConsoleSmsSender), env, queuePrefix,
   createUser, tokenFor, auth, close }` with its own database and queue prefix.
 
+#### Identity, teams and owner context (`apps/api`, implemented)
+- **Team context:** any route that can act for a team reads `X-Team-Id` (header; `?teamId=` / body
+  `teamId` are fallbacks) through
+  `resolveOwnerContext(req, { minRole?, permission?, requireTeam?, teamId? })` from
+  `apps/api/src/lib/context.ts` → `{ userId, teamId, teamRole, owner: WalletOwner, ownerType }`.
+  Without a team it returns the personal context (`owner = { type: 'user', userId }`); with one it
+  verifies membership of a live (not soft-deleted) team and the role (`minRole` via
+  `teamRoleAtLeast`, `permission` via `teamCan`), else `403 FORBIDDEN` with a Persian message;
+  `requireTeam: true` → `400` when no team is given. Use the returned `owner` for wallet calls and
+  `teamId`/`userId` for row ownership. Lower-level helpers: `getTeamRole(db, teamId, userId)`,
+  `assertTeamRole(db, teamId, userId, { minRole, permission })`, `pickTeamId(req)`, `TEAM_HEADER`.
+- **Auth:** OTP codes are `OTP_LENGTH` (default **6**) digits, stored as HMAC(JWT_SECRET,
+  `otp:<phone>:<code>`), 2-minute TTL, 5 attempts, 60 s resend cooldown, DB counters per phone
+  (5/h, 10/day) and per IP (20/h) plus `@fastify/rate-limit` per route. Access JWTs (15 min) carry
+  `sid` = refresh-token family; refresh tokens (`rt_…`, SHA-256 stored) rotate on every use and a
+  replayed (already rotated) token revokes the whole family (`TOKEN_INVALID`, `details.reason:
+  'refresh_token_reuse'`, audited). First login creates the wallet + monthly grant, a referral code
+  and attributes `referralCode` / `?ref=`. With `SMS_PROVIDER=console` outside production,
+  `/otp/request` returns `devCode` and `GET /v1/auth/dev/last-code?phone=` exists (tests/dev only).
+  `SmsSender.sendText?(phone, text)` sends free text (team invites); Kavenegar implements it.
+- **Users table additions:** `users.legal_info` (jsonb `InvoiceBuyer`, default buyer for official
+  invoices) and `users.deletion_requested_at` (migration `0001_user_profile`). Account deletion is
+  processed after 14 days by `processAccountDeletions(db, now)` (`services/account-deletion.ts`;
+  anonymizes the row, transfers/soft-deletes owned teams) — schedule it in the worker or call
+  `POST /v1/admin/maintenance/account-deletions`.
+- **Teams:** roles/permissions from `@tadvingari/shared` (`teamCan`). Invites are by phone, single-use
+  tokens (SHA-256 stored, 7 days), capacity = effective plan `maxTeamMembers` (members + pending
+  invites); inviting requires a plan with `teams`. The team wallet is the billing `team` owner.
+- **API keys / public API:** see `docs/api/public-api.md`. Keys belong to a team (admin+, plan with
+  `apiAccess`); scope `render` is the "render:write" scope. Render webhooks are signed with a per-key
+  secret `webhookSecretFor(JWT_SECRET, apiKeyId)`; header `X-Tadvingari-Signature: t=<unix>,v1=<hex
+  HMAC-SHA256(secret, "<t>.<raw body>")>`. Helpers for the worker live in
+  `@tadvingari/api/webhooks` (`prepareRenderWebhook(job, JWT_SECRET, download)` →
+  `deliverWebhook({...hook})`, SSRF-safe, retries 5xx/408/429).
+- **Referrals / affiliates:** tunables are `pricing_config` keys `referral_referrer_tokens` (20),
+  `referral_referee_tokens` (5), `referral_bonus_expiry_days` (90), `affiliate_commission_hold_days`
+  (14). The referrer reward / affiliate commission is applied from the billing
+  `onPaymentSucceeded` hook (registered by the `referrals` route plugin) on the referee's first
+  payment, idempotently. `approveDueCommissions(db, {now})` should run daily (worker) or via
+  `POST /v1/admin/affiliates/commissions/approve-due`.
+- **Analytics:** server events via `track(db, userId, event, props)` / `trackSafe(...)` from
+  `apps/api/src/lib/analytics.ts` (names from `ANALYTICS_EVENTS`); the browser may only send
+  `CLIENT_EVENTS` to `POST /v1/analytics/events` (≤ 50 per batch, `anonymousId` when signed out).
+  KPIs of `docs/product/kpis.md` are computed by `computeKpis(db, now)` (`services/kpi.ts`) and served
+  at `GET /v1/analytics/kpis` and `GET /v1/admin/kpis` (admin, `?asOf=`).
+- **Audit:** `writeAudit(db, {actorType, actorId, action, targetType, targetId, meta, ip})` /
+  `auditFromRequest(req, entry)` in `services/audit.ts`; admin actions use `admin.*` action names.
+
 ### Worker (`apps/worker`)
 - A processor is `export const process<Pascal>: JobProcessor<'<type>'>` in
   `src/processors/<type>.ts`, registered in `src/processors/index.ts`. It receives
@@ -258,6 +361,27 @@ Production refuses the dev `JWT_SECRET`. The web app reads only `NEXT_PUBLIC_API
   `status: 'awaiting_confirmation'` skips settlement (preview/confirm flow).
 - `WorkerRuntime` exposes `env, db, redis, storage, ai, renderer, billing, queuePrefix`; ai and renderer
   are created lazily.
+- Cancel: the runner polls the row (`cancelPollMs`, default 2 s) and aborts `ctx.signal` when the API
+  marks it `canceled` (renders kill the CLI process group; reservation released). Shutdown
+  (`running.close({ graceMs })`) re-queues still-running jobs via BullMQ `moveToDelayed` without
+  consuming an attempt. ProviderError `bad_request|blocked|refused`, product-link/SSRF errors and 4xx
+  AppErrors are final; other provider/ffmpeg errors retry (`JOB_ATTEMPTS`).
+- After a job finishes (`src/hooks.ts`): analytics `export_completed` (north-star exported videos;
+  `api_render` too for API keys) / `export_failed` for renders, `ai_job_succeeded|failed` and
+  `tokens_spent` for AI jobs; API renders with `input.webhookUrl` get the signed `render.*` webhook
+  (24 h signed download URL) in the background.
+- Render: plan policy is re-checked (1080p without a reservation on a plan that lacks it → PLAN_REQUIRED;
+  watermark forced when the plan requires it), output size verified, mp4 stored at
+  `renderOutputKey(owner, jobId)` as a `render` asset with thumbnail, `recordRenderUsage` on success,
+  tokens = started output minutes × `hd_export_tokens_per_minute` only when a reservation exists.
+  Image params of motion/scene templates are resolved as assets; brand-kit logo is shipped as a project
+  file. Contract additions: `text_to_video` / `long_to_shorts` input `autoRender` (enqueues free plan-
+  quality renders, `renderJobId` in outputs, render quota checked); `tts` output `versionId`.
+- Scheduler (`src/scheduler.ts`, started by `main.ts`): BullMQ queue `maintenance` (same prefix) with
+  upserted job schedulers `billing-maintenance` (10 min: `runBillingMaintenance`), `monthly-grants`
+  (6 h: `ensureMonthlyGrants` for every active user/team; idempotent per Jalali month) and
+  `temp-cleanup` (1 h: stale `tadv-*` temp dirs and render work dirs > 6 h). `runMaintenanceTask` runs
+  one on demand.
 
 ### Storage (`@tadvingari/storage`)
 - `ObjectStorage` interface; object keys come only from `keys.ts` helpers (`assetOriginalKey`,
@@ -281,7 +405,13 @@ Production refuses the dev `JWT_SECRET`. The web app reads only `NEXT_PUBLIC_API
 - `src/lib/auth-context.tsx`: `AuthProvider` / `useAuth()` (`status`, `user`, `teams`, `requestOtp`,
   `verifyOtp`, `logout`, `reload`).
 - Playwright: `pnpm --filter @tadvingari/web e2e` after `build`; launches `/opt/pw-browsers/chromium`,
-  runs `next start` on `PW_PORT` (default 3100) unless `PW_BASE_URL` is set.
+  runs `next start` on `PW_PORT` (default 3100) unless `PW_BASE_URL` is set; that server gets
+  `TADV_ENABLE_DEV_PAGES=1`, which enables the `(dev)` route group (playgrounds, 404 in production otherwise).
+- Timeline (Phase 2): pure ops on `ProjectDoc` in `src/lib/timeline` (each returns
+  `{ok, doc, created, selection?} | {ok:false, error:{code, messageFa}}`, never mutates);
+  `<Timeline>`, `<ClipInspector>`, `useTimelineHistory` and the library drag-and-drop helper
+  `setTimelineDragData` in `src/components/timeline` — props contract in its `README.md`. Dev page:
+  `/timeline-playground`.
 
 ### Templates (`@tadvingari/templates`) — fragment conventions
 - `render(ctx)` returns `{ html, css, script, fonts }`. The composer places `html` inside the instance's

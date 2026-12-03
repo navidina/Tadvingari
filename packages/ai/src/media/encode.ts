@@ -109,3 +109,50 @@ export function sniffImageMime(bytes: Uint8Array): string | null {
   if (b.length >= 6 && String.fromCharCode(...b.slice(0, 3)) === 'GIF') return 'image/gif';
   return null;
 }
+
+interface WavParts {
+  fmt: Buffer;
+  data: Buffer;
+  byteRate: number;
+}
+
+function parseWav(bytes: Uint8Array): WavParts | null {
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return null;
+  let offset = 12;
+  let fmt: Buffer | null = null;
+  while (offset + 8 <= buf.length) {
+    const id = buf.toString('ascii', offset, offset + 4);
+    let size = buf.readUInt32LE(offset + 4);
+    if (id === 'fmt ') fmt = buf.subarray(offset + 8, offset + 8 + size);
+    if (id === 'data') {
+      if (!fmt) return null;
+      if (size === 0 || size === 0xffffffff || offset + 8 + size > buf.length) size = buf.length - offset - 8;
+      return { fmt, data: buf.subarray(offset + 8, offset + 8 + size), byteRate: fmt.readUInt32LE(8) };
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+/** Concatenate WAV files with identical formats (PCM data appended). Returns null if formats differ. */
+export function concatWav(parts: readonly Uint8Array[]): Uint8Array | null {
+  if (parts.length === 1) return parts[0]!;
+  const parsed = parts.map(parseWav);
+  if (parsed.some((p) => !p)) return null;
+  const first = parsed[0]!;
+  if (parsed.some((p) => !p!.fmt.equals(first.fmt))) return null;
+  const data = Buffer.concat(parsed.map((p) => p!.data));
+  const header = Buffer.alloc(12 + 8 + first.fmt.length + 8);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(header.length - 8 + data.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(first.fmt.length, 16);
+  first.fmt.copy(header, 20);
+  const dataHdr = 20 + first.fmt.length;
+  header.write('data', dataHdr, 'ascii');
+  header.writeUInt32LE(data.length, dataHdr + 4);
+  const out = Buffer.concat([header, data]);
+  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+}

@@ -1,0 +1,50 @@
+# Non-secret configuration shared by api, workers, migrate job and metrics-exporter.
+# Secrets (JWT, DB password, S3 keys, provider keys) come from the `tadvingari-secrets` Secret
+# (secrets.example.yaml), created from the platform secret store, never committed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tadvingari-config
+  namespace: tadvingari
+  labels:
+    app.kubernetes.io/part-of: tadvingari
+data:
+  NODE_ENV: production
+  LOG_LEVEL: info
+  REDIS_URL: redis://redis.tadvingari.svc.cluster.local:6379
+  QUEUE_PREFIX: tadv
+  PUBLIC_BASE_URL: https://api.example.ir
+  WEB_BASE_URL: https://app.example.ir
+  CORS_ORIGINS: https://app.example.ir
+  TRUST_PROXY: "true"
+  STORAGE_DRIVER: s3
+  S3_ENDPOINT: https://s3.ir-thr-at1.arvanstorage.ir
+  S3_REGION: default
+  S3_BUCKET: tadvingari
+  S3_FORCE_PATH_STYLE: "true"
+  S3_PUBLIC_URL: https://media.example.ir
+  SIGNED_URL_TTL_SEC: "3600"
+  SMS_PROVIDER: kavenegar
+  KAVENEGAR_OTP_TEMPLATE: tadvingari-otp
+  PAYMENT_GATEWAY: zarinpal
+  ZARINPAL_SANDBOX: "false"
+  PAYMENT_CALLBACK_URL: https://api.example.ir/v1/payments/callback
+  VAT_PERCENT: "10"
+  SELLER_LEGAL_NAME: تدوین‌گر
+  SELLER_ADDRESS: ""
+  SELLER_POSTAL_CODE: ""
+  SELLER_PHONE: ""
+  STT_PROVIDER: whisper-service
+  WHISPER_SERVICE_URL: http://stt-whisper.tadvingari.svc.cluster.local:8001
+  LLM_PROVIDER: mock
+  TTS_PROVIDER: mock
+  TRANSLATION_PROVIDER: mock
+  IMAGE_PROVIDER: mock
+  VIDEO_PROVIDER: mock
+  BG_REMOVAL_PROVIDER: mock
+  HYPERFRAMES_NO_TELEMETRY: "1"
+  HYPERFRAMES_NO_UPDATE_CHECK: "1"
+  HYPERFRAMES_SKIP_SKILLS: "1"
+  RENDER_CONCURRENCY: "1"
+  RENDER_TIMEOUT_SEC: "1800"
+  AI_CONCURRENCY: "4"

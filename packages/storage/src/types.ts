@@ -33,7 +33,7 @@ export interface SignedUploadOptions {
 }
 
 export interface SignedUpload {
-  /** S3: presigned PUT. Local driver: POST multipart to our API upload endpoint. */
+  /** S3: presigned PUT of the raw bytes. Local driver: POST multipart (field `fileField`) to `PUBLIC_BASE_URL/v1/files/:token`. */
   method: 'PUT' | 'POST';
   url: string;
   headers: Record<string, string>;

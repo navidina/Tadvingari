@@ -1,30 +1,30 @@
 # third_party
 
 Licence-compliance material for upstream open-source code we ship or depend on at runtime.
+The full licence inventory (fonts, GSAP, Whisper, music policy) is `docs/legal/licenses.md`.
 
-## HyperFrames (Apache-2.0)
+```
+third_party/
+  hyperframes/
+    LICENSE              Apache-2.0 text, verbatim from the @hyperframes/* npm packages (0.10.10)
+    LICENSE-Unicode.txt  Unicode License v3 (Unicode data bundled in the CLI)
+    NOTICE               Upstream attribution (copyright line, packages, versions)
+    MODIFICATIONS.md     Every change we make to upstream files (currently none)
+```
 
-Tadvingari renders video with the HyperFrames CLI and runtime (npm `hyperframes`, `@hyperframes/core`,
-`@hyperframes/player`, pinned exactly at **0.10.10**). Apache-2.0 §4 obligations:
+The repository root `NOTICE` summarises all third-party attributions and points here.
 
-| Obligation | Where |
-|---|---|
-| Give recipients a copy of the licence | `third_party/HYPERFRAMES-LICENSE` (verbatim copy from the npm package, including its copyright line) |
-| Keep upstream NOTICE text, if any | `third_party/NOTICE` |
-| State changes made to the licensed files | `third_party/MODIFICATIONS.md` |
+## Rules (HyperFrames, Apache-2.0 §4 and §6)
 
-Rules:
-
-- Upstream copyright/attribution text stays **only** in these licence files (and any legal/credits page
-  that reproduces them). It is never used as product naming or branding in the UI, marketing or
-  rendered videos.
-- If we fork or patch HyperFrames (e.g. `pnpm patch`, a vendored copy under `third_party/hyperframes/`),
-  record every changed file in `MODIFICATIONS.md` in the same change and keep the patched files'
-  existing licence headers.
-- When upgrading the pinned version, re-copy the licence and re-check for a NOTICE file.
+- Recipients get a copy of the licence (`hyperframes/LICENSE`), the attribution (`hyperframes/NOTICE`
+  and root `NOTICE`), and a statement of changes (`hyperframes/MODIFICATIONS.md`). Container images
+  copy `NOTICE` and `third_party/` into `/app` (see `deploy/docker/*.Dockerfile`).
+- Upstream names and copyright text stay **only** in these licence files and in the in-product
+  "open-source licences" page that reproduces them. They are never used as product naming, branding,
+  endorsement or marketing, in the UI, in docs or in rendered videos (Apache-2.0 §6 grants no
+  trademark rights).
+- When upgrading the pinned version: re-copy `LICENSE`, check for a NOTICE file, update versions in
+  `hyperframes/NOTICE` and the root `NOTICE`, and run `pnpm --filter @tadvingari/ops-check test`
+  (it fails if `hyperframes/LICENSE` differs from the installed packages' LICENSE).
 - We never invoke `hyperframes share`, `publish`, `auth` or `telemetry`; renders run with
   `HYPERFRAMES_NO_TELEMETRY=1` and `HYPERFRAMES_NO_UPDATE_CHECK=1`.
-
-Other runtime assets with their own licences (fonts: Vazirmatn, Sahel, Samim, Shabnam — SIL OFL 1.1;
-GSAP — standard "no charge" GreenSock licence) are listed with their versions in
-`packages/composer/README.md` once the composer copies them into render projects.

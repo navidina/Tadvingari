@@ -22,5 +22,12 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: process.env.PW_BASE_URL
     ? undefined
-    : { command: `pnpm exec next start --port ${port}`, url: baseURL, reuseExistingServer: true, timeout: 60_000 },
+    : {
+        command: `pnpm exec next start --port ${port}`,
+        url: baseURL,
+        reuseExistingServer: true,
+        timeout: 60_000,
+        // Serve the (dev) playgrounds (e.g. /timeline-playground) from the production build under test.
+        env: { TADV_ENABLE_DEV_PAGES: '1' },
+      },
 });

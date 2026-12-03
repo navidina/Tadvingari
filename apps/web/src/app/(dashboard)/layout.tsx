@@ -1,6 +1,10 @@
+import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import { DashboardShell } from '@/components/account/dashboard-shell';
 
-/** Route group (dashboard): /projects, /wallet, /settings, /team … — app shell is added by the dashboard engineer. */
+export const metadata: Metadata = { robots: { index: false, follow: false } };
+
+/** Route group (dashboard): signed-in area — projects, templates, wallet, billing, team, admin. */
 export default function DashboardLayout({ children }: { children: ReactNode }) {
-  return <div className="min-h-dvh">{children}</div>;
+  return <DashboardShell>{children}</DashboardShell>;
 }

@@ -1,0 +1,29 @@
+{
+  "name": "@tadvingari/metrics-exporter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prometheus exporter: BullMQ queue depth (KEDA autoscaling) and business/ops metrics from Postgres",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "start": "tsx --env-file-if-exists=../../.env src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tadvingari/queue": "workspace:*",
+    "@tadvingari/shared": "workspace:*",
+    "pg": "8.23.1",
+    "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@tadvingari/db": "workspace:*",
+    "@types/node": "22.20.7",
+    "@types/pg": "8.23.1",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

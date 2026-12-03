@@ -22,9 +22,10 @@ import reportsRoutes from './reports/index';
 import waitlistRoutes from './waitlist/index';
 import adminRoutes from './admin/index';
 import analyticsRoutes from './analytics/index';
+import filesRoutes from './files/index';
 
 /** Route areas (ARCHITECTURE.md). Each is mounted at `/v1/<area>`. */
-export const ROUTE_AREAS = ["auth","users","teams","assets","projects","templates","jobs","ai","wallet","billing","payments","invoices","plans","brandkits","apikeys","public","marketplace","referrals","music","reports","waitlist","admin","analytics"] as const;
+export const ROUTE_AREAS = ["auth","users","teams","assets","projects","templates","jobs","ai","wallet","billing","payments","invoices","plans","brandkits","apikeys","public","marketplace","referrals","music","reports","waitlist","admin","analytics","files"] as const;
 export type RouteArea = (typeof ROUTE_AREAS)[number];
 
 export const routeAreas: Record<RouteArea, FastifyPluginAsync> = {
@@ -51,4 +52,5 @@ export const routeAreas: Record<RouteArea, FastifyPluginAsync> = {
   waitlist: waitlistRoutes,
   admin: adminRoutes,
   analytics: analyticsRoutes,
+  files: filesRoutes,
 };

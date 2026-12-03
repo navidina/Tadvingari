@@ -1,0 +1,8 @@
+{
+  "samples": [
+    { "id": "s01-studio", "durationSec": 6.2, "tags": { "noise": "low", "accent": "tehrani", "domain": "shop" } },
+    { "id": "s02-street", "durationSec": 7.5, "tags": { "noise": "high", "accent": "tehrani", "domain": "vlog" } },
+    { "id": "s03-mashhadi", "durationSec": 5.1, "tags": { "noise": "medium", "accent": "mashhadi", "domain": "shop" } },
+    { "id": "s04-prices", "durationSec": 4.0, "tags": { "noise": "low", "accent": "isfahani", "domain": "shop" } }
+  ]
+}

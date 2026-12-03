@@ -1,0 +1,32 @@
+{
+  "name": "@tadvingari/ops-check",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Executable checks for docs/product KPI SQL, deploy manifests and licence files; KPI report CLI",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "kpi": "tsx --env-file-if-exists=../../.env src/kpi-cli.ts",
+    "check": "tsx src/check-cli.ts",
+    "requeue": "tsx --env-file-if-exists=../../.env src/requeue.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tadvingari/db": "workspace:*",
+    "@tadvingari/queue": "workspace:*",
+    "@tadvingari/shared": "workspace:*",
+    "pg": "8.23.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/pg": "8.23.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

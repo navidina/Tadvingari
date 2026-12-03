@@ -51,7 +51,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     origin: envList(deps.env.CORS_ORIGINS),
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['content-type', 'authorization', 'x-api-key', 'x-request-id'],
+    allowedHeaders: ['content-type', 'authorization', 'x-api-key', 'x-request-id', 'x-team-id'],
     maxAge: 600,
   });
   // Opt-in per route: `{ config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }`.

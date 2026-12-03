@@ -1,0 +1,35 @@
+Tadvingari (تدوین‌گر)
+Copyright 2026 the Tadvingari authors.
+
+This product includes third-party software and assets. Their licences are reproduced in
+third_party/ and summarised in docs/legal/licenses.md.
+
+--------------------------------------------------------------------------------
+Apache License, Version 2.0
+--------------------------------------------------------------------------------
+HyperFrames 0.10.10 (hyperframes, @hyperframes/core, @hyperframes/player and their
+@hyperframes/* dependencies) — Copyright 2026 HeyGen, Inc.
+  Licence:       third_party/hyperframes/LICENSE
+  Attribution:   third_party/hyperframes/NOTICE
+  Modifications: third_party/hyperframes/MODIFICATIONS.md (none: used unmodified)
+  Bundled Unicode data: Unicode License v3, third_party/hyperframes/LICENSE-Unicode.txt
+
+--------------------------------------------------------------------------------
+SIL Open Font License 1.1 (fonts embedded in the web app and in rendered videos)
+--------------------------------------------------------------------------------
+Vazirmatn 33.0.3 — Copyright 2015 The Vazirmatn Project Authors
+Sahel 3.4.0      — Copyright Saber Rastikerdar
+Samim 4.0.5      — Copyright Saber Rastikerdar (Latin glyphs from Open Sans, Apache-2.0)
+Shabnam 5.0.0    — Copyright Saber Rastikerdar (Latin glyphs from Roboto, Apache-2.0)
+  Licence text ships inside each npm package (OFL.txt / LICENSE) and is reproduced on the in-product
+  open-source licences page. The fonts are not sold by themselves.
+
+--------------------------------------------------------------------------------
+Other
+--------------------------------------------------------------------------------
+GSAP 3.12.5 — GreenSock "Standard 'no charge' license"; see docs/legal/licenses.md for terms and
+  the restrictions we track.
+faster-whisper / OpenAI Whisper model weights (services/stt-whisper) — MIT.
+
+Upstream names appear in this file only for attribution required by their licences. They are not
+used to name, brand or endorse this product.

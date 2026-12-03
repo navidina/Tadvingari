@@ -1,44 +1,52 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { UnrecoverableError } from 'bullmq';
+import { DelayedError, UnrecoverableError } from 'bullmq';
 import { eq, schema } from '@tadvingari/db';
 import { createQueueWorker, type JobPayload, type TadvJob, type TadvWorker } from '@tadvingari/queue';
+import { AppError, jobInputSchemas, type ApiErrorBody, type JobType, type QueueName } from '@tadvingari/shared';
+import { classifyError, JobCanceledError, WorkerShutdownError } from './errors';
+import { afterJob, waitForPendingHooks, type FinishedJob } from './hooks';
 import {
-  AppError,
-  errorBody,
-  isAppError,
-  jobInputSchemas,
-  type ApiErrorBody,
-  type JobType,
-  type QueueName,
-} from '@tadvingari/shared';
-import { JobCanceledError } from './errors';
-import { getJobStatus, markAwaitingConfirmation, markFailed, markRunning, markSucceeded, reportProgress, type LifecycleDeps } from './lifecycle';
+  getJobStatus,
+  markAwaitingConfirmation,
+  markFailed,
+  markRequeued,
+  markRunning,
+  markSucceeded,
+  reportProgress,
+  type LifecycleDeps,
+} from './lifecycle';
 import { processors as defaultProcessors } from './processors/index';
 import type { WorkerRuntimeWithBilling } from './runtime';
 import type { JobProcessor, ProcessorContext, ProcessorRegistry, ProcessorResult } from './types';
 
 export type RunOutcome = 'succeeded' | 'awaiting_confirmation' | 'skipped' | 'canceled';
 
-function toErrorBody(err: unknown): ApiErrorBody {
-  if (isAppError(err)) return (err as AppError).toJSON().error;
-  const message = err instanceof Error ? err.message : String(err);
-  return errorBody('INTERNAL', { message });
-}
+/** How often a running job checks whether the user canceled it (ms). */
+export const DEFAULT_CANCEL_POLL_MS = 2000;
 
-/** 4xx AppErrors (bad input, insufficient tokens, …) will not succeed on retry. */
-function isRetryable(err: unknown): boolean {
-  if (err instanceof UnrecoverableError) return false;
-  if (isAppError(err)) return (err as AppError).status >= 500;
-  return true;
+export interface RunJobOptions {
+  /** Aborted when the worker shuts down: running jobs are re-queued (not failed). */
+  shutdownSignal?: AbortSignal;
+  /** BullMQ lock token (needed to re-queue on shutdown). */
+  token?: string;
+  cancelPollMs?: number;
 }
 
 /**
  * Run one BullMQ job through its processor with the full lifecycle:
  * running → progress… → succeeded / awaiting_confirmation (settle tokens) or failed (release tokens).
+ * A user cancel (row status 'canceled') aborts the processor's signal within `cancelPollMs`; a
+ * worker shutdown re-queues the job without consuming an attempt.
  */
-export async function runJob(runtime: WorkerRuntimeWithBilling, job: TadvJob, registry: ProcessorRegistry = defaultProcessors, shutdownSignal?: AbortSignal): Promise<RunOutcome> {
+export async function runJob(
+  runtime: WorkerRuntimeWithBilling,
+  job: TadvJob,
+  registry: ProcessorRegistry = defaultProcessors,
+  opts: RunJobOptions | AbortSignal = {},
+): Promise<RunOutcome> {
+  const o: RunJobOptions = opts instanceof AbortSignal ? { shutdownSignal: opts } : opts;
   const payload = job.data as JobPayload;
   const { jobId, type } = payload;
   const attempt = job.attemptsMade + 1;
@@ -54,6 +62,13 @@ export async function runJob(runtime: WorkerRuntimeWithBilling, job: TadvJob, re
       log.error({ err, reservationId: payload.reservationId }, 'failed to release reservation');
     }
   };
+  const finished = async (f: Omit<FinishedJob, 'payload'>) => {
+    try {
+      await afterJob(runtime, { payload, ...f });
+    } catch (err) {
+      log.warn({ err }, 'after-job hooks failed');
+    }
+  };
 
   if (!(await markRunning(deps, jobId, type, attempt))) {
     const status = await getJobStatus(runtime.db, jobId);
@@ -63,9 +78,27 @@ export async function runJob(runtime: WorkerRuntimeWithBilling, job: TadvJob, re
   }
 
   const controller = new AbortController();
-  const onShutdown = () => controller.abort(new Error('worker shutting down'));
-  shutdownSignal?.addEventListener('abort', onShutdown, { once: true });
+  const onShutdown = () => controller.abort(new WorkerShutdownError());
+  if (o.shutdownSignal?.aborted) onShutdown();
+  o.shutdownSignal?.addEventListener('abort', onShutdown, { once: true });
   let workDir: string | undefined;
+
+  // Cancel watcher: the API marks the row 'canceled'; abort the processor promptly.
+  const pollMs = o.cancelPollMs ?? runtime.cancelPollMs ?? DEFAULT_CANCEL_POLL_MS;
+  let polling = false;
+  const poll = setInterval(() => {
+    if (polling || controller.signal.aborted) return;
+    polling = true;
+    getJobStatus(runtime.db, jobId)
+      .then((status) => {
+        if (status === 'canceled') controller.abort(new JobCanceledError(jobId));
+      })
+      .catch((err: unknown) => log.debug({ err }, 'cancel poll failed'))
+      .finally(() => {
+        polling = false;
+      });
+  }, pollMs);
+  poll.unref();
 
   try {
     const parsed = jobInputSchemas[type].safeParse(payload.input);
@@ -99,6 +132,7 @@ export async function runJob(runtime: WorkerRuntimeWithBilling, job: TadvJob, re
 
     const processor = registry[type] as JobProcessor<JobType>;
     const result: ProcessorResult = await processor(ctx);
+    if (controller.signal.aborted) throw controller.signal.reason ?? new JobCanceledError(jobId);
 
     if (result.status === 'awaiting_confirmation') {
       await markAwaitingConfirmation(deps, jobId, type, result);
@@ -132,25 +166,41 @@ export async function runJob(runtime: WorkerRuntimeWithBilling, job: TadvJob, re
         log.error({ err, reservationId: payload.reservationId }, 'failed to settle reservation');
       }
     }
+    await finished({ status: 'succeeded', output: result.output, tokensCharged });
     return 'succeeded';
   } catch (err) {
-    if (err instanceof JobCanceledError) {
+    const reason: unknown = controller.signal.aborted ? controller.signal.reason : undefined;
+    if (err instanceof JobCanceledError || reason instanceof JobCanceledError) {
       log.info('job canceled');
       await releaseReservation('canceled');
+      await finished({ status: 'canceled' });
       return 'canceled';
     }
-    const retryable = isRetryable(err);
+    if (reason instanceof WorkerShutdownError && o.token) {
+      log.info('worker shutting down; re-queueing job');
+      await markRequeued(deps, jobId, type);
+      await job.moveToDelayed(Date.now() + 1000, o.token);
+      throw new DelayedError();
+    }
+    const { body, retryable } = reason instanceof WorkerShutdownError ? { body: shutdownBody(), retryable: true } : classifyError(err);
     const final = !retryable || attempt >= maxAttempts;
-    const body = toErrorBody(err);
     log[final ? 'error' : 'warn']({ err, final }, 'job failed');
     await markFailed(deps, jobId, type, body, final);
-    if (final) await releaseReservation('failed');
+    if (final) {
+      await releaseReservation('failed');
+      await finished({ status: 'failed', error: body });
+    }
     if (!retryable) throw new UnrecoverableError(body.message);
-    throw err;
+    throw err instanceof Error ? err : new Error(body.message);
   } finally {
-    shutdownSignal?.removeEventListener('abort', onShutdown);
+    clearInterval(poll);
+    o.shutdownSignal?.removeEventListener('abort', onShutdown);
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+function shutdownBody(): ApiErrorBody {
+  return { code: 'SERVICE_UNAVAILABLE', message: 'worker shut down during the job', messageFa: 'پردازش متوقف شد و دوباره تلاش می‌شود.' };
 }
 
 export interface StartWorkersOptions {
@@ -159,9 +209,14 @@ export interface StartWorkersOptions {
   concurrency?: Partial<Record<QueueName, number>>;
 }
 
+export interface CloseOptions {
+  /** Time running jobs get to finish before they are aborted and re-queued (ms, default 30 s). */
+  graceMs?: number;
+}
+
 export interface RunningWorkers {
   workers: TadvWorker[];
-  close(): Promise<void>;
+  close(opts?: CloseOptions): Promise<void>;
 }
 
 /** Start BullMQ workers for the given queues (default: both pools). */
@@ -171,19 +226,30 @@ export function startWorkers(runtime: WorkerRuntimeWithBilling, opts: StartWorke
   const shutdown = new AbortController();
   const workers = queues.map((name) => {
     const concurrency = opts.concurrency?.[name] ?? (name === 'render' ? runtime.env.RENDER_CONCURRENCY : runtime.env.AI_CONCURRENCY);
-    const worker = createQueueWorker(name, runtime.redis, (job) => runJob(runtime, job, registry, shutdown.signal), {
+    const worker = createQueueWorker(name, runtime.redis, (job, token) => runJob(runtime, job, registry, { shutdownSignal: shutdown.signal, token }), {
       prefix: runtime.queuePrefix,
       concurrency,
-      worker: name === 'render' ? { lockDuration: 120_000 } : {},
+      // Renders hold the lock for minutes; BullMQ renews it every lockDuration/2.
+      worker: name === 'render' ? { lockDuration: 120_000, stalledInterval: 60_000 } : { lockDuration: 60_000 },
     });
     worker.on('error', (err) => runtime.log.error({ err, queue: name }, 'worker error'));
     return worker;
   });
+  let closing: Promise<void> | null = null;
   return {
     workers,
-    async close() {
-      shutdown.abort();
-      await Promise.all(workers.map((w) => w.close()));
+    close(closeOpts: CloseOptions = {}) {
+      closing ??= (async () => {
+        const grace = setTimeout(() => shutdown.abort(new WorkerShutdownError()), closeOpts.graceMs ?? 30_000);
+        try {
+          await Promise.all(workers.map((w) => w.close()));
+        } finally {
+          clearTimeout(grace);
+          shutdown.abort(new WorkerShutdownError());
+        }
+        await waitForPendingHooks();
+      })();
+      return closing;
     },
   };
 }

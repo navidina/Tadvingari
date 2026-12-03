@@ -1,0 +1,16 @@
+{
+  "provider": "whisper-service",
+  "model": "large-v3",
+  "text": "قیمت این کفش صد و بیست هزار تومان است",
+  "words": [
+    { "text": "قیمت", "start": 0.14, "end": 0.40 },
+    { "text": "این", "start": 0.46, "end": 0.61 },
+    { "text": "کفش", "start": 0.66, "end": 0.98 },
+    { "text": "صد", "start": 1.02, "end": 1.20 },
+    { "text": "و", "start": 1.20, "end": 1.28 },
+    { "text": "بیست", "start": 1.30, "end": 1.68 },
+    { "text": "هزار", "start": 1.75, "end": 2.02 },
+    { "text": "تومان", "start": 2.10, "end": 2.55 },
+    { "text": "است", "start": 2.55, "end": 2.78 }
+  ]
+}

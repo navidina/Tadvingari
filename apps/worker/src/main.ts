@@ -4,6 +4,7 @@ import { envList, loadEnv, QUEUE_NAMES, type QueueName } from '@tadvingari/share
 import { createStorage } from '@tadvingari/storage';
 import { createLogger, createWorkerRuntime } from './runtime';
 import { startWorkers } from './runner';
+import { startScheduler } from './scheduler';
 
 const env = loadEnv(process.env);
 const log = createLogger(env);
@@ -15,6 +16,9 @@ const redis = createRedis(env.REDIS_URL);
 const storage = createStorage(env);
 const runtime = createWorkerRuntime({ env, db, redis, storage, log });
 const running = startWorkers(runtime, { queues });
+// Repeatable maintenance (grant expiry, monthly grants, temp cleanup). Job schedulers are upserted
+// by id, so every worker process may register them; BullMQ runs each occurrence once.
+const scheduler = await startScheduler(runtime);
 log.info({ queues, prefix: runtime.queuePrefix }, 'worker started');
 
 let stopping = false;
@@ -25,7 +29,9 @@ async function shutdown(signal: string): Promise<void> {
   const force = setTimeout(() => process.exit(1), 60_000);
   force.unref();
   try {
-    await running.close();
+    await scheduler.close().catch((err: unknown) => log.warn({ err }, 'scheduler close failed'));
+    // Running jobs get 30 s to finish; the rest are re-queued (not failed, no refund needed).
+    await running.close({ graceMs: 30_000 });
     await closeRedis(redis);
     await closeDb(db);
   } finally {

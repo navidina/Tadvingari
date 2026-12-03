@@ -1,14 +1,33 @@
-import type { BillingPeriod, InvoiceBuyer, PlanEntitlements, PlanId, TokenLotSource, TokenOp, WalletTxType } from '@tadvingari/shared';
+import type {
+  BillingPeriod,
+  InvoiceBuyer,
+  PlanEntitlements,
+  PlanId,
+  TokenLotSource,
+  TokenOp,
+  WalletOwnerType,
+  WalletTxType,
+} from '@tadvingari/shared';
 
 /** Who owns a wallet. */
 export type WalletOwner = { type: 'user'; userId: string } | { type: 'team'; teamId: string };
 
+export interface ExpiryInfo {
+  tokens: number;
+  expiresAt: Date;
+}
+
 export interface WalletBalance {
   walletId: string;
+  ownerType: WalletOwnerType;
   balance: number;
   reserved: number;
   /** balance − reserved */
   available: number;
+  /** Remaining tokens per lot source (sums to `balance`). */
+  bySource: Partial<Record<TokenLotSource, number>>;
+  /** Tokens that expire soonest (all lots sharing the earliest expiry instant) and when. */
+  nextExpiry: ExpiryInfo | null;
 }
 
 export interface CreditInput {
@@ -23,12 +42,46 @@ export interface CreditInput {
   descriptionFa?: string;
   createdById?: string;
   meta?: Record<string, unknown>;
+  /**
+   * Makes the credit idempotent per wallet: a second credit with the same key returns the first
+   * result (`duplicate: true`) without adding tokens. Use e.g. `payment:<id>`, `monthly:free:1405-10`.
+   */
+  idempotencyKey?: string;
+  now?: Date;
 }
 
 export interface CreditResult {
   lotId: string;
   transactionId: string;
   balanceAfter: number;
+  /** True when the idempotency key had already been applied (nothing changed). */
+  duplicate: boolean;
+}
+
+export interface DebitInput {
+  walletId: string;
+  amount: number;
+  /** Ledger type of the debit row (default 'settle'). */
+  txType?: WalletTxType;
+  refType?: string;
+  refId?: string;
+  descriptionFa?: string;
+  createdById?: string;
+  meta?: Record<string, unknown>;
+  idempotencyKey?: string;
+  now?: Date;
+}
+
+export interface LotAllocation {
+  lotId: string;
+  amount: number;
+}
+
+export interface DebitResult {
+  transactionId: string;
+  balanceAfter: number;
+  allocations: LotAllocation[];
+  duplicate: boolean;
 }
 
 export interface ReserveInput {
@@ -39,6 +92,7 @@ export interface ReserveInput {
   userId?: string;
   /** Auto-release stale reservations after this many seconds (default 24h). */
   ttlSec?: number;
+  now?: Date;
 }
 
 export interface Reservation {
@@ -46,6 +100,9 @@ export interface Reservation {
   walletId: string;
   amount: number;
   status: 'active' | 'settled' | 'released' | 'expired';
+  /** Lots earmarked (soonest expiry first) for this reservation. */
+  allocations: LotAllocation[];
+  expiresAt: Date | null;
 }
 
 export interface SettleResult {
@@ -53,6 +110,8 @@ export interface SettleResult {
   charged: number;
   released: number;
   balanceAfter: number;
+  /** True when the reservation had already been settled (idempotent repeat). */
+  alreadySettled?: boolean;
 }
 
 export interface ReleaseResult {
@@ -61,6 +120,7 @@ export interface ReleaseResult {
 }
 
 export interface ExpireResult {
+  walletsTouched: number;
   lotsExpired: number;
   tokensExpired: number;
 }
@@ -68,7 +128,7 @@ export interface ExpireResult {
 export interface EffectivePlan {
   plan: PlanId;
   entitlements: PlanEntitlements;
-  /** Subscription row backing the plan (null for free). */
+  /** Subscription row backing the plan (null for free / cached plans). */
   subscriptionId: string | null;
   periodEnd: Date | null;
 }
@@ -79,6 +139,7 @@ export interface RenderQuota {
   limitSec: number;
   usedSec: number;
   remainingSec: number;
+  renders: number;
 }
 
 export interface TokenPricing {
@@ -122,6 +183,9 @@ export interface PaymentVerifyResult {
   cardPanMasked?: string;
   /** True when this authority was already verified earlier (idempotent callback). */
   alreadyVerified?: boolean;
+  /** Gateway status/error code (Zarinpal `code`). */
+  code?: number | string;
+  messageFa?: string;
   raw: Record<string, unknown>;
 }
 
@@ -147,12 +211,14 @@ export interface IssueInvoiceInput {
   paymentId: string;
   buyer?: InvoiceBuyer | null;
   seller: SellerInfo;
+  /** Used only when the payment carries no VAT breakdown (default: the payment's own rate). */
   vatPercent: number;
   issuedAt?: Date;
 }
 
 export interface VatBreakdown {
   subtotalRial: number;
+  vatPercent: number;
   vatRial: number;
   totalRial: number;
 }

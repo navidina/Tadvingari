@@ -37,7 +37,7 @@ export const envSchema = z.object({
   ACCESS_TOKEN_TTL_SEC: z.coerce.number().int().positive().default(15 * 60),
   REFRESH_TOKEN_TTL_SEC: z.coerce.number().int().positive().default(30 * 24 * 3600),
   OTP_TTL_SEC: z.coerce.number().int().positive().default(120),
-  OTP_LENGTH: z.coerce.number().int().min(4).max(8).default(5),
+  OTP_LENGTH: z.coerce.number().int().min(4).max(8).default(6),
   OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
   OTP_RESEND_COOLDOWN_SEC: z.coerce.number().int().nonnegative().default(60),
   /** Comma-separated mobiles that become admins on first login. */

@@ -1,0 +1,35 @@
+# ingress-nginx behind the ArvanCloud CDN (deploy/nginx/README.md). TLS terminates at the CDN and
+# again here (origin certificate). Uploads go straight to object storage via presigned URLs, so the
+# API body limit only covers JSON and small multipart parts.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tadvingari
+  namespace: tadvingari
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "25m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "120"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # Real client IP from the CDN (restrict to ArvanCloud ranges in the controller config).
+    nginx.ingress.kubernetes.io/use-forwarded-headers: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [app.example.ir, api.example.ir]
+      secretName: tadvingari-origin-tls
+  rules:
+    - host: app.example.ir
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: web, port: { number: 80 } }
+    - host: api.example.ir
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: api, port: { number: 80 } }

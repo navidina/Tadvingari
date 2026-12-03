@@ -114,6 +114,21 @@ export async function markFailed(deps: LifecycleDeps, jobId: string, type: JobTy
   return true;
 }
 
+/**
+ * Put a running job back to 'queued' without counting a failure (worker shutdown): BullMQ
+ * re-delivers it to another worker.
+ */
+export async function markRequeued(deps: LifecycleDeps, jobId: string, type: JobType): Promise<boolean> {
+  const rows = await deps.db
+    .update(schema.jobs)
+    .set({ status: 'queued' })
+    .where(and(eq(schema.jobs.id, jobId), eq(schema.jobs.status, 'running')))
+    .returning({ progress: schema.jobs.progress });
+  if (rows.length === 0) return false;
+  await publishProgress(deps.redis, { jobId, type, status: 'queued', progress: rows[0]!.progress, messageFa: 'در صف ادامهٔ پردازش' });
+  return true;
+}
+
 /** Current status of a job row (null if missing). */
 export async function getJobStatus(db: DbOrTx, jobId: string): Promise<JobStatus | null> {
   const [row] = await db.select({ status: schema.jobs.status }).from(schema.jobs).where(eq(schema.jobs.id, jobId)).limit(1);

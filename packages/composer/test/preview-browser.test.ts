@@ -7,31 +7,18 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
+import { chromium, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildPreviewDocument, type PreviewDocument } from '../src/index';
 import { previewStaticFiles } from '../src/node';
 import { fullDoc } from './fixtures';
 
-type Pw = typeof import('playwright');
-
-function loadPlaywright(): Pw | null {
-  const require = createRequire(import.meta.url);
-  for (const id of ['playwright', '/opt/node-tools/node_modules/playwright']) {
-    try {
-      return require(id) as Pw;
-    } catch {
-      /* try next */
-    }
-  }
-  return null;
-}
-
-const pw = loadPlaywright();
-const CHROMIUM = ['/opt/pw-browsers/chromium-1243/chrome-linux64/chrome', '/opt/pw-browsers/chromium/chrome-linux64/chrome'].find((p) => existsSync(p));
-const canRun = !!pw && !!CHROMIUM;
+const CHROMIUM = ['/opt/pw-browsers/chromium-1243/chrome-linux64/chrome', '/opt/pw-browsers/chromium/chrome-linux64/chrome', process.env.CHROMIUM_PATH ?? '']
+  .filter(Boolean)
+  .find((p) => existsSync(p));
+const canRun = !!CHROMIUM;
 
 const MIME: Record<string, string> = {
   '.js': 'text/javascript',
@@ -119,8 +106,8 @@ fetch('/preview.html').then(function (r) { return r.text(); }).then(function (ht
     rmSync(media, { recursive: true, force: true });
   });
 
-  async function withPage<T>(fn: (page: import('playwright').Page, foreign: string[]) => Promise<T>): Promise<T> {
-    const browser = await pw!.chromium.launch({ executablePath: CHROMIUM, args: ['--autoplay-policy=no-user-gesture-required'] });
+  async function withPage<T>(fn: (page: Page, foreign: string[]) => Promise<T>): Promise<T> {
+    const browser = await chromium.launch({ executablePath: CHROMIUM, args: ['--autoplay-policy=no-user-gesture-required'] });
     try {
       const page = await browser.newPage();
       const foreign: string[] = [];

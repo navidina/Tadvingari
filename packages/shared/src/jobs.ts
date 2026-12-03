@@ -140,6 +140,8 @@ export const textToVideoJobInputSchema = z
     voice: z.string().max(64).optional(),
     targetDurationSec: z.number().min(5).max(180).default(30),
     projectId: id.optional(),
+    /** Enqueue a render of the new project when done (quality/watermark from the owner's plan). */
+    autoRender: z.boolean().default(false),
   })
   .refine((v) => Boolean(v.prompt || v.productUrl), { message: 'prompt or productUrl is required', path: ['prompt'] });
 export type TextToVideoJobInput = z.infer<typeof textToVideoJobInputSchema>;
@@ -150,6 +152,8 @@ export const longToShortsJobInputSchema = z.object({
   targetDurationSec: z.number().min(10).max(120).default(45),
   aspect: aspectSchema.default('9:16'),
   captionStyleId: z.string().optional(),
+  /** Enqueue a render of every created short (quality/watermark from the owner's plan). */
+  autoRender: z.boolean().default(false),
 });
 export type LongToShortsJobInput = z.infer<typeof longToShortsJobInputSchema>;
 
@@ -251,6 +255,8 @@ export interface SilenceCutJobOutput {
 export interface TtsJobOutput {
   assetId: string;
   durationSec: number;
+  /** New project version with the voice-over on an audio track (when `projectId` was given). */
+  versionId?: string;
 }
 export interface DirectorJobOutput {
   projectId: string;
@@ -262,9 +268,11 @@ export interface TextToVideoJobOutput {
   versionId: string;
   script: string;
   voiceAssetId?: string;
+  /** Render job enqueued when `autoRender` was requested. */
+  renderJobId?: string;
 }
 export interface LongToShortsJobOutput {
-  shorts: { projectId: string; versionId: string; start: number; end: number; title: string; score: number }[];
+  shorts: { projectId: string; versionId: string; start: number; end: number; title: string; score: number; renderJobId?: string }[];
 }
 export interface TranslateJobOutput {
   targetLanguage: Language;

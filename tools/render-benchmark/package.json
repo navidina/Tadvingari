@@ -1,0 +1,28 @@
+{
+  "name": "@tadvingari/render-benchmark",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase-0 render benchmark: render N sample compositions at 720p/1080p and compute render cost per output minute (Rial)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "start": "tsx src/cli.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tadvingari/composer": "workspace:*",
+    "@tadvingari/renderer": "workspace:*",
+    "@tadvingari/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@tadvingari/templates": "workspace:*",
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

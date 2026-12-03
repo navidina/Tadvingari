@@ -1,0 +1,77 @@
+# Self-hosted Persian STT (services/stt-whisper, faster-whisper). Models are loaded from the PVC; in
+# Iran model hubs may be unreachable, so the PVC is pre-populated (docs/ops/runbook.md, "STT model").
+# CPU image shown; for GPU nodes build services/stt-whisper/Dockerfile.cuda, set WHISPER_DEVICE=cuda,
+# WHISPER_COMPUTE_TYPE=float16 and request nvidia.com/gpu: 1.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stt-whisper
+  namespace: tadvingari
+  labels:
+    app.kubernetes.io/name: stt-whisper
+    app.kubernetes.io/part-of: tadvingari
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: stt-whisper
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: stt-whisper
+        app.kubernetes.io/part-of: tadvingari
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: stt
+          image: registry.example.ir/tadvingari/stt-whisper:IMAGE_TAG
+          ports:
+            - { name: http, containerPort: 8001 }
+          env:
+            - { name: WHISPER_MODEL, value: small }
+            - { name: WHISPER_DEVICE, value: cpu }
+            - { name: WHISPER_COMPUTE_TYPE, value: int8 }
+            - { name: PORT, value: "8001" }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            requests: { cpu: "2", memory: 2Gi }
+            limits: { cpu: "4", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: whisper-models }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: whisper-models
+  namespace: tadvingari
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests: { storage: 10Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stt-whisper
+  namespace: tadvingari
+  labels:
+    app.kubernetes.io/name: stt-whisper
+spec:
+  selector:
+    app.kubernetes.io/name: stt-whisper
+  ports:
+    - { name: http, port: 8001, targetPort: http }

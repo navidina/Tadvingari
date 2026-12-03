@@ -33,7 +33,7 @@ afterAll(async () => {
 describe('app', () => {
   it('serves health and every route area placeholder', async () => {
     expect((await t.app.inject({ url: '/healthz' })).json()).toEqual({ ok: true });
-    expect(ROUTE_AREAS).toHaveLength(23);
+    expect(ROUTE_AREAS).toHaveLength(24);
     for (const area of ROUTE_AREAS) {
       const res = await t.app.inject({ url: `/v1/${area}/_health` });
       expect(res.statusCode, area).toBe(200);

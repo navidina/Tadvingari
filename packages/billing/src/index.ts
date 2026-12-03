@@ -1,9 +1,126 @@
 /**
- * @tadvingari/billing — wallet ledger (credit/reserve/settle/release/expire), plan entitlements,
- * render quota, token pricing, payment gateways and invoices. Used by api and worker. Node-only.
+ * @tadvingari/billing — wallet ledger (credit/debit/reserve/settle/release/expire), plan
+ * entitlements, render quota, token pricing, subscriptions, payment gateways (mock, Zarinpal),
+ * invoices and the template marketplace. Used by api and worker. Node-only.
  */
 export * from './types';
-export { credit, expireGrants, getBalance, getOrCreateWallet, grantMonthly, release, reserve, settle } from './wallet';
-export { getEffectivePlan, getRenderQuota, getTokenPricing, recordRenderUsage } from './entitlements';
-export { createGateway } from './gateways';
-export { computeVat, issueInvoice } from './invoices';
+export { InsufficientTokensError, assertTokenAmount } from './errors';
+export { addDays, addJalaliMonths, periodMonths } from './time';
+export {
+  auditWallet,
+  credit,
+  debit,
+  expireGrants,
+  expireStaleReservations,
+  findWallet,
+  getBalance,
+  getOrCreateWallet,
+  getReservation,
+  listTransactions,
+  release,
+  reserve,
+  settle,
+  type TransactionPage,
+  type WalletRow,
+} from './wallet';
+export {
+  activateSubscription,
+  cancelSubscription,
+  currentCycleStart,
+  ensureMonthlyGrants,
+  expireSubscriptions,
+  grantMonthly,
+  grantSubscriptionCycle,
+  listSubscriptions,
+  planMonthlyTokens,
+  resumeSubscription,
+  runSubscriptionGrants,
+  subscriptionOwner,
+  syncPlanCache,
+  type ActivateSubscriptionInput,
+  type SubscriptionRow,
+} from './subscriptions';
+export {
+  assertTemplateAccess,
+  canExport,
+  canUsePremiumTemplates,
+  checkRenderQuota,
+  consumeRenderQuota,
+  DEFAULT_HD_EXPORT_TOKENS_PER_MINUTE,
+  exportPolicy,
+  getEffectivePlan,
+  getExportPolicy,
+  getPlanEntitlements,
+  getRenderQuota,
+  queuePriority,
+  recordRenderMinutes,
+  recordRenderUsage,
+  refundRenderSeconds,
+  watermarkRequired,
+  type ExportPolicy,
+  type PlanSubject,
+} from './entitlements';
+export {
+  estimateOp,
+  getConfigNumber,
+  getOpCostOverrides,
+  getPricingHistory,
+  getTokenPackage,
+  getTokenPricing,
+  grossMarginReport,
+  jobGrossMargin,
+  listTokenPackages,
+  OP_PROVIDER_COST_KEYS,
+  opCostOverridesFromConfig,
+  packageToDto,
+  PRICING_KEYS,
+  pricingFromConfig,
+  pricingReview,
+  readPricingConfig,
+  recomputePackagePrices,
+  setPricingConfig,
+  type GrossMarginReport,
+  type MarginResult,
+  type OpEstimate,
+  type OpReview,
+  type PricingReview,
+  type TokenPackageRow,
+} from './pricing';
+export * from './gateways/index';
+export {
+  emitPaymentSucceeded,
+  finalizePayment,
+  findPaymentByAuthority,
+  getPayment,
+  listPayments,
+  onPaymentSucceeded,
+  planPriceRial,
+  startPackageCheckout,
+  startSubscriptionCheckout,
+  type CheckoutContext,
+  type CheckoutResult,
+  type FinalizeOptions,
+  type FinalizeResult,
+  type FinalizeStatus,
+  type PaymentPurpose,
+  type PaymentRow,
+  type PaymentSucceededEvent,
+  type PaymentSucceededHandler,
+} from './payments';
+export {
+  buyerOf,
+  computeVat,
+  escapeHtml,
+  formatInvoiceNumber,
+  getInvoice,
+  invoiceToDto,
+  issueInvoice,
+  listInvoices,
+  numberToWordsFa,
+  renderInvoiceHtml,
+  setInvoiceBuyer,
+  splitVatInclusive,
+  type InvoiceRow,
+} from './invoices';
+export * from './marketplace';
+export { runBillingMaintenance, type MaintenanceResult } from './maintenance';

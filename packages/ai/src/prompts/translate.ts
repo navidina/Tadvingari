@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LANGUAGE_LABELS_FA, type CaptionSegment, type Language } from '@tadvingari/shared';
+import type { CaptionSegment, Language } from '@tadvingari/shared';
 import type { LlmProvider, TranslationInput, TranslationProvider, TranslationResult } from '../types';
 import { ProviderError } from '../errors';
 import { chunk, roundUsd } from '../util';
@@ -8,7 +8,6 @@ import { normalizePersian } from '../text/persian';
 import { embedInput, runStructured } from './structured';
 
 const LANGUAGE_NAMES: Record<Language, string> = { fa: 'Persian (Farsi)', en: 'English', ar: 'Arabic' };
-void LANGUAGE_LABELS_FA;
 
 export const translationOutputSchema = z.object({
   translations: z.array(z.object({ i: z.number().int().min(0), text: z.string() })),

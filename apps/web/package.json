@@ -5,12 +5,14 @@
   "description": "Tadvingari web app (Next.js App Router, RTL Persian UI)",
   "type": "module",
   "scripts": {
-    "dev": "next dev --port 3000",
-    "build": "next build",
+    "dev": "tsx src/lib/preview/copy-static.ts && next dev --port 3000",
+    "build": "tsx src/lib/preview/copy-static.ts && next build",
     "start": "next start --port 3000",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "hf-runtime": "tsx src/lib/preview/copy-static.ts",
+    "media": "tsx scripts/render-marketing-media.ts"
   },
   "dependencies": {
     "@hyperframes/player": "0.10.10",
@@ -27,6 +29,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",
+    "@tadvingari/renderer": "workspace:*",
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "22.20.7",
     "@types/react": "19.3.3",

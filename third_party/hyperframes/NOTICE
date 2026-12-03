@@ -1,0 +1,20 @@
+HyperFrames — upstream attribution (Apache License, Version 2.0)
+
+Packages used by this product, pinned exactly at version 0.10.10:
+  hyperframes (CLI), @hyperframes/core, @hyperframes/player,
+  @hyperframes/lint, @hyperframes/parsers, @hyperframes/studio-server (transitive)
+
+Copyright 2026 HeyGen, Inc.
+Source: https://github.com/heygen-com/hyperframes
+Licence text: third_party/hyperframes/LICENSE (verbatim copy of the LICENSE file shipped in the
+@hyperframes/* npm packages; the `hyperframes` CLI package declares "Apache-2.0" in package.json
+and ships no separate LICENSE file).
+
+The upstream npm packages at 0.10.10 ship no NOTICE file. If a future version ships one, its
+contents must be reproduced here verbatim (Apache-2.0 section 4(d)).
+
+The CLI bundle includes Unicode character data (dist/contract/unicode-15.1.0.json) under the
+Unicode License v3; that licence text is reproduced in third_party/hyperframes/LICENSE-Unicode.txt.
+
+The names above appear here only to give attribution as the licence requires. They are not used
+to name, brand or endorse this product (Apache-2.0 section 6).

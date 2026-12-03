@@ -1,0 +1,39 @@
+# One-shot schema migration + idempotent seed. Run before every rollout (CI applies it, waits for
+# completion, then updates the Deployments):
+#   kubectl -n tadvingari delete job tadvingari-migrate --ignore-not-found
+#   kubectl -n tadvingari apply -f deploy/k8s/migrate-job.yaml
+#   kubectl -n tadvingari wait --for=condition=complete job/tadvingari-migrate --timeout=300s
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tadvingari-migrate
+  namespace: tadvingari
+  labels:
+    app.kubernetes.io/name: migrate
+    app.kubernetes.io/part-of: tadvingari
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: migrate
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: migrate
+          image: registry.example.ir/tadvingari/api:IMAGE_TAG
+          workingDir: /app/packages/db
+          command: ["/bin/sh", "-c"]
+          args:
+            - /app/apps/api/node_modules/.bin/tsx src/scripts/migrate.ts && /app/apps/api/node_modules/.bin/tsx src/scripts/seed.ts
+          envFrom:
+            - configMapRef: { name: tadvingari-config }
+            - secretRef: { name: tadvingari-secrets }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }

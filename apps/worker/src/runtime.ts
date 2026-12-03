@@ -29,6 +29,8 @@ export interface CreateRuntimeInput {
   billing?: Partial<RunnerBilling>;
   queuePrefix?: string;
   now?: () => Date;
+  /** Cancel-check interval of running jobs (ms). */
+  cancelPollMs?: number;
 }
 
 export function createLogger(env: Pick<Env, 'LOG_LEVEL' | 'NODE_ENV'>, name = 'worker'): Logger {
@@ -56,5 +58,6 @@ export function createWorkerRuntime(input: CreateRuntimeInput): WorkerRuntimeWit
     billing: { settle, release, ...input.billing },
     queuePrefix: input.queuePrefix ?? input.env.QUEUE_PREFIX,
     now: input.now ?? (() => new Date()),
+    ...(input.cancelPollMs ? { cancelPollMs: input.cancelPollMs } : {}),
   };
 }

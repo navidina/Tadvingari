@@ -5,7 +5,8 @@
   "description": "Tadvingari HTTP API (Fastify)",
   "type": "module",
   "exports": {
-    ".": "./src/app.ts"
+    ".": "./src/app.ts",
+    "./webhooks": "./src/lib/webhooks.ts"
   },
   "types": "./src/app.ts",
   "scripts": {

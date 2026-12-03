@@ -1,0 +1,317 @@
+# Tadvingari — single-host stack (staging, small production, or a full local run with real images).
+#
+#   cp deploy/.env.example deploy/.env      # fill in secrets; never commit deploy/.env
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile monitoring up -d
+#
+# Services: postgres, redis, minio (+ bucket init), migrate (one-shot), api, worker-render,
+# worker-ai, web, stt-whisper; profile "monitoring": metrics-exporter.
+# Required variables fail fast (`${VAR:?...}`), so `docker compose config` refuses an incomplete env.
+# Kubernetes manifests for the autoscaled production setup live in deploy/k8s/.
+
+name: tadvingari
+
+x-node-env: &node-env
+  NODE_ENV: production
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: postgres://${POSTGRES_USER:-tadvingari}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tadvingari}
+  REDIS_URL: redis://redis:6379
+  QUEUE_PREFIX: ${QUEUE_PREFIX:-tadv}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL (public API URL)}
+  WEB_BASE_URL: ${WEB_BASE_URL:?set WEB_BASE_URL (public web URL)}
+  CORS_ORIGINS: ${WEB_BASE_URL}
+  TRUST_PROXY: "true"
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (>= 32 random chars)}
+  ADMIN_PHONES: ${ADMIN_PHONES:-}
+  STORAGE_DRIVER: s3
+  S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+  S3_REGION: ${S3_REGION:-default}
+  S3_BUCKET: ${S3_BUCKET:-tadvingari}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+  S3_FORCE_PATH_STYLE: "true"
+  S3_PUBLIC_URL: ${S3_PUBLIC_URL:-}
+  SMS_PROVIDER: ${SMS_PROVIDER:-console}
+  KAVENEGAR_API_KEY: ${KAVENEGAR_API_KEY:-}
+  KAVENEGAR_OTP_TEMPLATE: ${KAVENEGAR_OTP_TEMPLATE:-tadvingari-otp}
+  KAVENEGAR_SENDER: ${KAVENEGAR_SENDER:-}
+  PAYMENT_GATEWAY: ${PAYMENT_GATEWAY:-mock}
+  ZARINPAL_MERCHANT_ID: ${ZARINPAL_MERCHANT_ID:-}
+  ZARINPAL_SANDBOX: ${ZARINPAL_SANDBOX:-true}
+  PAYMENT_CALLBACK_URL: ${PUBLIC_BASE_URL}/v1/payments/callback
+  VAT_PERCENT: ${VAT_PERCENT:-10}
+  SELLER_LEGAL_NAME: ${SELLER_LEGAL_NAME:-تدوین‌گر}
+  SELLER_NATIONAL_ID: ${SELLER_NATIONAL_ID:-}
+  SELLER_ECONOMIC_CODE: ${SELLER_ECONOMIC_CODE:-}
+  SELLER_ADDRESS: ${SELLER_ADDRESS:-}
+  SELLER_POSTAL_CODE: ${SELLER_POSTAL_CODE:-}
+  SELLER_PHONE: ${SELLER_PHONE:-}
+  STT_PROVIDER: ${STT_PROVIDER:-whisper-service}
+  WHISPER_SERVICE_URL: http://stt-whisper:8001
+  LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  TTS_PROVIDER: ${TTS_PROVIDER:-mock}
+  TTS_BASE_URL: ${TTS_BASE_URL:-}
+  TTS_API_KEY: ${TTS_API_KEY:-}
+  TRANSLATION_PROVIDER: ${TRANSLATION_PROVIDER:-mock}
+  IMAGE_PROVIDER: ${IMAGE_PROVIDER:-mock}
+  IMAGE_API_URL: ${IMAGE_API_URL:-}
+  IMAGE_API_KEY: ${IMAGE_API_KEY:-}
+  VIDEO_PROVIDER: ${VIDEO_PROVIDER:-mock}
+  VIDEO_API_URL: ${VIDEO_API_URL:-}
+  VIDEO_API_KEY: ${VIDEO_API_KEY:-}
+  BG_REMOVAL_PROVIDER: ${BG_REMOVAL_PROVIDER:-mock}
+  BG_REMOVAL_API_URL: ${BG_REMOVAL_API_URL:-}
+  BG_REMOVAL_API_KEY: ${BG_REMOVAL_API_KEY:-}
+  HYPERFRAMES_NO_TELEMETRY: "1"
+  HYPERFRAMES_NO_UPDATE_CHECK: "1"
+  HYPERFRAMES_SKIP_SKILLS: "1"
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tadvingari}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-tadvingari}
+      TZ: Asia/Tehran
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB", "-c", "wal_level=replica", "-c", "archive_mode=off"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # BullMQ requires maxmemory-policy noeviction; AOF keeps queued jobs across restarts.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction", "--save", "60", "1000"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  minio:
+    # S3-compatible storage for single-host installs. In production on ArvanCloud set S3_ENDPOINT to
+    # the Arvan object-storage endpoint and drop this service (and minio-init).
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+    volumes:
+      - miniodata:/data
+    ports:
+      - "127.0.0.1:9001:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  minio-init:
+    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      S3_BUCKET: ${S3_BUCKET:-tadvingari}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        mc alias set local http://minio:9000 "$$S3_ACCESS_KEY_ID" "$$S3_SECRET_ACCESS_KEY" &&
+        mc mb --ignore-existing "local/$$S3_BUCKET" &&
+        mc anonymous set none "local/$$S3_BUCKET" &&
+        mc ilm rule add --expire-days 2 --prefix "tmp/" "local/$$S3_BUCKET" || true
+    restart: "no"
+
+  migrate:
+    # One-shot: apply Drizzle migrations, then the idempotent seed (plans, pricing_config, templates).
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    image: ${REGISTRY:-tadvingari}/api:${IMAGE_TAG:-latest}
+    environment: *node-env
+    working_dir: /app/packages/db
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - /app/apps/api/node_modules/.bin/tsx src/scripts/migrate.ts && /app/apps/api/node_modules/.bin/tsx src/scripts/seed.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+
+  api:
+    image: ${REGISTRY:-tadvingari}/api:${IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *node-env
+      API_HOST: 0.0.0.0
+      API_PORT: "4000"
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    logging: *logging
+
+  worker-render:
+    image: ${REGISTRY:-tadvingari}/worker:${IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/docker/worker.Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *node-env
+      WORKER_QUEUES: render
+      RENDER_CONCURRENCY: ${RENDER_CONCURRENCY:-1}
+      RENDER_TIMEOUT_SEC: ${RENDER_TIMEOUT_SEC:-1800}
+      RENDER_WORKDIR: /work/renders
+    volumes:
+      - renderwork:/work
+    # Chromium needs a larger /dev/shm than Docker's 64 MB default.
+    shm_size: "1gb"
+    stop_grace_period: 90s
+    deploy:
+      replicas: ${RENDER_REPLICAS:-1}
+      resources:
+        limits:
+          cpus: "${RENDER_CPUS:-4}"
+          memory: 6g
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    logging: *logging
+
+  worker-ai:
+    image: ${REGISTRY:-tadvingari}/worker:${IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/docker/worker.Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *node-env
+      WORKER_QUEUES: ai
+      AI_CONCURRENCY: ${AI_CONCURRENCY:-4}
+      RENDER_WORKDIR: /work/renders
+    volumes:
+      - aiwork:/work
+    stop_grace_period: 90s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      stt-whisper:
+        condition: service_started
+    logging: *logging
+
+  web:
+    image: ${REGISTRY:-tadvingari}/web:${IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/docker/web.Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL (public API URL)}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *logging
+
+  stt-whisper:
+    # Self-hosted faster-whisper (Persian STT). Model files live in the `whispermodels` volume; inside
+    # Iran pre-load them (docs/ops/runbook.md, "STT model") because model hubs may be unreachable.
+    image: ${REGISTRY:-tadvingari}/stt-whisper:${IMAGE_TAG:-latest}
+    build:
+      context: ../services/stt-whisper
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_DEVICE: cpu
+      WHISPER_COMPUTE_TYPE: int8
+      PORT: "8001"
+    volumes:
+      - whispermodels:/models
+    deploy:
+      resources:
+        limits:
+          cpus: "${WHISPER_CPUS:-4}"
+          memory: 4g
+    logging: *logging
+
+  metrics-exporter:
+    # Prometheus exporter: BullMQ queue depth (KEDA input) + render/AI cost and margin metrics.
+    profiles: ["monitoring"]
+    image: ${REGISTRY:-tadvingari}/metrics-exporter:${IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/docker/metrics-exporter.Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *node-env
+      METRICS_PORT: "9464"
+      METRICS_DB_CACHE_SEC: "30"
+      RENDER_NODE_RIAL_PER_HOUR: ${RENDER_NODE_RIAL_PER_HOUR:-}
+      RENDER_SLOTS_PER_NODE: ${RENDER_SLOTS_PER_NODE:-1}
+    ports:
+      - "127.0.0.1:9464:9464"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  renderwork:
+  aiwork:
+  whispermodels:

@@ -1,0 +1,27 @@
+# Build context is the repository root. Keep it small and free of secrets.
+**/node_modules
+**/.next
+**/dist
+**/coverage
+**/*.tsbuildinfo
+**/.turbo
+.git
+.github
+.env
+.env.*
+!.env.example
+storage-data
+.data
+.renders
+tmp
+tools/*/out
+**/*.mp4
+**/*.webm
+**/*.mov
+services/stt-whisper/.venv
+**/__pycache__
+apps/web/e2e
+apps/web/playwright-report
+apps/web/test-results
+docs
+deploy/k8s

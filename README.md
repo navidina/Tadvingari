@@ -40,7 +40,7 @@ pnpm --filter @tadvingari/web build && pnpm --filter @tadvingari/web e2e   # Ø¢Ø
 
 Persian-first online video editor: automatic Persian captions, motion text and occasion templates,
 vertical exports for Reels/Aparat. Editing is free; AI features consume **tokens** bought in Rial.
-Rendering is built on HyperFrames (open source, Apache-2.0; see `third_party/`).
+Rendering is built on HyperFrames (open source, Apache-2.0; see `NOTICE` and `third_party/hyperframes/`).
 
 - Build contract, module ownership, shared types: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - Product roadmap (Persian): [`docs/roadmap-fa.md`](docs/roadmap-fa.md)

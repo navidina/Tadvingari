@@ -1,6 +1,7 @@
 packages:
   - "packages/*"
   - "apps/*"
+  - "tools/*"
 
 # pnpm >= 10 does not run dependency lifecycle scripts unless allow-listed here.
 # esbuild (used by tsx / vitest / hyperframes) ships its binary via optionalDependencies,

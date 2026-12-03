@@ -1,0 +1,29 @@
+{
+  "name": "@tadvingari/stt-eval",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase-0 Persian STT evaluation: WER/CER with Persian normalization, provider comparison report",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "bin": {
+    "stt-eval": "./src/cli.ts"
+  },
+  "scripts": {
+    "start": "tsx src/cli.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tadvingari/ai": "workspace:*",
+    "@tadvingari/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,19 +1,27 @@
-# tools — Phase-0 tooling
+# tools — Phase-0 and operations tooling
 
-Scripts that de-risk the product before and during the MVP. They are not deployed.
+Workspace packages (`pnpm-workspace.yaml` includes `tools/*`) that de-risk the product before and during
+the MVP and support operations. Each is TypeScript strict, run with `tsx`, imports workspace packages
+directly, and has vitest tests (`pnpm --filter <name> test`, `pnpm --filter <name> typecheck`).
+Only `metrics-exporter` is deployed (`deploy/docker/metrics-exporter.Dockerfile`).
 
-| Tool (planned path) | Purpose |
-|---|---|
-| `tools/render-bench/` | Render benchmark: render N reference compositions (9:16, 1:1, 16:9 × 720p/1080p, captions + motion) with `@tadvingari/renderer`, record wall time, CPU-seconds and RAM per output minute → cost per render-minute for plan quotas. |
-| `tools/stt-eval/` | Persian STT evaluation: run each STT provider over a labelled clip set, compute WER/CER after `normalizePersian`, and word-timing drift vs. reference. Chooses the default provider and model. |
-| `tools/load/` | Load scripts for the API (OTP login, upload init, project save, job enqueue) and queue throughput. |
-| `tools/fonts-check/` | Renders every bundled Persian font with ZWNJ/kashida/digit samples and diffs screenshots, to catch shaping regressions after upgrades. |
+| Package | Purpose | Entry points |
+|---|---|---|
+| `@tadvingari/stt-eval` (`tools/stt-eval`) | Persian STT evaluation: Persian-aware normalisation (ی/ک, hamza, ZWNJ policy, digits → number words), WER/CER with bootstrap CI95, per-tag breakdown (noise/accent/domain), paired comparison, word-timing drift, top substitutions; Persian Markdown report. Can produce hypotheses through the `@tadvingari/ai` STT providers (mock, whisper-service, openai-compatible). Method: `docs/research/stt-evaluation.md`. | `pnpm --filter @tadvingari/stt-eval start score --data <dir> [--out report.md] [--json r.json]`<br>`… start transcribe --data <dir> --provider whisper-service --url http://localhost:8001 --label whisper-small`<br>`… start normalize "<text>"` |
+| `@tadvingari/render-benchmark` (`tools/render-benchmark`) | Renders real product samples (talking head + karaoke captions, shop promo, Nowruz greeting, Ken Burns slideshow, lesson) through `@tadvingari/composer` + the HyperFrames renderer, measures throughput, realtime factor, core-seconds and MB per output minute, and turns them into Rial cost per minute, per-plan worst case and servers needed at peak. Results: `docs/ops/scaling.md`. | `… start run --samples 5 --seconds 30 --qualities 720p,1080p --concurrency 2 --out out/run.md --json out/run.json`<br>`… start cost --from out/run.json --price-rial-hour 160000 --server-vcpus 8 --peak-minutes-hour 600` |
+| `@tadvingari/metrics-exporter` (`tools/metrics-exporter`) | Prometheus exporter: BullMQ counts per queue/state (`tadv_queue_backlog`, `tadv_queue_load`), JSON `/scale` for KEDA's metrics-api scaler, and business metrics from Postgres (render minutes, cost per minute, AI tokens/cost/revenue/margin, payments, oldest queued job). Metric list: `docs/ops/monitoring.md`. | `pnpm --filter @tadvingari/metrics-exporter start` (env: `DATABASE_URL`, `REDIS_URL`, `QUEUE_PREFIX`, `METRICS_PORT`, `RENDER_NODE_RIAL_PER_HOUR`, `RENDER_SLOTS_PER_NODE`) |
+| `@tadvingari/ops-check` (`tools/ops-check`) | Executable checks: runs the KPI/gate/growth SQL blocks of `docs/product/*.md` (read-only transaction) and prints a Markdown report; static checks of `deploy/` (compose, k8s, KEDA wiring, env var names vs `envSchema`, Dockerfiles) and licence files (`third_party/`, `NOTICE`, OFL fonts, no commercial font bundled); re-enqueues DB jobs that BullMQ lost. | `pnpm --filter @tadvingari/ops-check kpi [--gates] [--growth] [--only a,b] [--out kpi.md]`<br>`… check`<br>`… requeue [--apply]` |
 
 Conventions:
 
-- TypeScript run with `tsx` (`pnpm exec tsx tools/<tool>/main.ts`), importing workspace packages
-  directly. Python only where the ecosystem requires it (STT evaluation may use `jiwer`).
-- Inputs (clips, labels) are not committed if large; each tool documents how to fetch or generate them.
-- Outputs go to `tools/<tool>/out/` (gitignored via `out/` per tool) as JSON + a short Markdown summary.
-- Rendering tools use the same env as the worker (`HYPERFRAMES_BROWSER_PATH`, `HYPERFRAMES_NO_TELEMETRY=1`,
-  `HYPERFRAMES_NO_UPDATE_CHECK=1`, `HYPERFRAMES_SKIP_SKILLS=1`).
+- Inputs that are personal data (interview audio, STT samples) are never committed; fixtures in the repo
+  are synthetic.
+- Outputs go to `tools/<tool>/out/` (gitignored).
+- Rendering tools use the same env as the worker: `HYPERFRAMES_BROWSER_PATH`, `HYPERFRAMES_NO_TELEMETRY=1`,
+  `HYPERFRAMES_NO_UPDATE_CHECK=1`, `HYPERFRAMES_SKIP_SKILLS=1`. They never run `hyperframes share`,
+  `publish`, `auth` or `telemetry`.
+- Tests that touch Postgres create their own database (`createTestDatabase`); Redis tests use a unique
+  key prefix and delete their keys; servers listen on ephemeral ports.
+
+Not built (yet): API load scripts and a font-shaping screenshot diff; the render benchmark and the
+composer's preview tests cover Persian shaping in rendered output for now.

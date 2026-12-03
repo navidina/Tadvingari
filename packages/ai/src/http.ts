@@ -17,7 +17,7 @@ export interface HttpRequest {
   headers?: Record<string, string>;
   /** JSON body (serialized) — or pass `body` for FormData / raw bytes. */
   json?: unknown;
-  body?: BodyInit;
+  body?: RequestInit["body"];
 }
 
 const MAX_ERROR_BODY = 2000;
