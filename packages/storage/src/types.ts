@@ -1,0 +1,65 @@
+import type { Readable } from 'node:stream';
+
+export type StorageDriver = 'local' | 's3';
+
+export type ObjectBody = Buffer | Uint8Array | string | Readable;
+
+export interface PutObjectOptions {
+  contentType?: string;
+  cacheControl?: string;
+  /** Suggested download filename (Content-Disposition). */
+  filename?: string;
+  metadata?: Record<string, string>;
+}
+
+export interface PutObjectResult {
+  key: string;
+  sizeBytes: number;
+  etag?: string;
+}
+
+export interface ObjectStat {
+  key: string;
+  sizeBytes: number;
+  contentType?: string;
+  lastModified?: Date;
+}
+
+export interface SignedUploadOptions {
+  contentType: string;
+  expiresInSec?: number;
+  /** Upper bound enforced by the upload endpoint/policy. */
+  maxBytes?: number;
+}
+
+export interface SignedUpload {
+  /** S3: presigned PUT. Local driver: POST multipart to our API upload endpoint. */
+  method: 'PUT' | 'POST';
+  url: string;
+  headers: Record<string, string>;
+  /** Multipart field for the file when method is POST. */
+  fileField?: string;
+  expiresAt: Date;
+}
+
+export interface SignedDownloadOptions {
+  expiresInSec?: number;
+  /** Force download with this filename. */
+  filename?: string;
+}
+
+/** S3-compatible object storage abstraction (ArvanCloud/MinIO in prod, local disk in dev/tests). */
+export interface ObjectStorage {
+  readonly driver: StorageDriver;
+  putObject(key: string, body: ObjectBody, opts?: PutObjectOptions): Promise<PutObjectResult>;
+  getObjectStream(key: string): Promise<Readable>;
+  /** Download an object to a local file (worker convenience). Returns `destPath`. */
+  downloadToFile(key: string, destPath: string): Promise<string>;
+  getSignedUploadUrl(key: string, opts: SignedUploadOptions): Promise<SignedUpload>;
+  getSignedDownloadUrl(key: string, opts?: SignedDownloadOptions): Promise<string>;
+  deleteObject(key: string): Promise<void>;
+  exists(key: string): Promise<boolean>;
+  stat(key: string): Promise<ObjectStat | null>;
+  /** Local driver only: absolute path of the object on disk (lets the renderer symlink media). */
+  localPath?(key: string): string;
+}

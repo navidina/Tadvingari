@@ -1,0 +1,10 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+
+# pnpm >= 10 does not run dependency lifecycle scripts unless allow-listed here.
+# esbuild (used by tsx / vitest / hyperframes) ships its binary via optionalDependencies,
+# so its postinstall is only a sanity check; sharp is optional for next/image.
+onlyBuiltDependencies:
+  - esbuild
+  - sharp

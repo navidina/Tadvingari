@@ -1,0 +1,32 @@
+{
+  "name": "@tadvingari/templates",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TemplateDef registry: caption styles, motion text, occasion scenes",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./lib": "./src/lib/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tadvingari/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@hyperframes/lint": "0.10.10",
+    "@types/node": "22.20.7",
+    "gsap": "3.12.5",
+    "hyperframes": "0.10.10",
+    "linkedom": "0.18.15",
+    "sahel-font": "3.4.0",
+    "samim-font": "4.0.5",
+    "shabnam-font": "5.0.0",
+    "typescript": "5.9.3",
+    "vazirmatn": "33.0.3",
+    "vitest": "5.1.2"
+  }
+}

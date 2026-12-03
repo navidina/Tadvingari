@@ -1,0 +1,36 @@
+import { closeDb, createDb } from '@tadvingari/db';
+import { closeRedis, createRedis } from '@tadvingari/queue';
+import { envList, loadEnv, QUEUE_NAMES, type QueueName } from '@tadvingari/shared';
+import { createStorage } from '@tadvingari/storage';
+import { createLogger, createWorkerRuntime } from './runtime';
+import { startWorkers } from './runner';
+
+const env = loadEnv(process.env);
+const log = createLogger(env);
+const queues = envList(env.WORKER_QUEUES).filter((q): q is QueueName => (QUEUE_NAMES as readonly string[]).includes(q));
+if (queues.length === 0) throw new Error(`WORKER_QUEUES has no valid queue (got "${env.WORKER_QUEUES}")`);
+
+const db = createDb(env.DATABASE_URL, { applicationName: 'tadvingari-worker' });
+const redis = createRedis(env.REDIS_URL);
+const storage = createStorage(env);
+const runtime = createWorkerRuntime({ env, db, redis, storage, log });
+const running = startWorkers(runtime, { queues });
+log.info({ queues, prefix: runtime.queuePrefix }, 'worker started');
+
+let stopping = false;
+async function shutdown(signal: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  log.info({ signal }, 'worker shutting down');
+  const force = setTimeout(() => process.exit(1), 60_000);
+  force.unref();
+  try {
+    await running.close();
+    await closeRedis(redis);
+    await closeDb(db);
+  } finally {
+    process.exit(0);
+  }
+}
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));

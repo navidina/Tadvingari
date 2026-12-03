@@ -1,0 +1,8 @@
+Tadvingari
+This product includes software distributed under the Apache License, Version 2.0:
+
+  hyperframes, @hyperframes/core, @hyperframes/player — version 0.10.10
+  Licence text: third_party/HYPERFRAMES-LICENSE
+
+The upstream npm packages (0.10.10) do not ship a separate NOTICE file; if a future version does,
+its contents must be reproduced here verbatim.

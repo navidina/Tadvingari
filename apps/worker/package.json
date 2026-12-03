@@ -1,0 +1,39 @@
+{
+  "name": "@tadvingari/worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tadvingari BullMQ worker (render + ai pools)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
+    "start": "tsx --env-file-if-exists=../../.env src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tadvingari/ai": "workspace:*",
+    "@tadvingari/billing": "workspace:*",
+    "@tadvingari/composer": "workspace:*",
+    "@tadvingari/db": "workspace:*",
+    "@tadvingari/queue": "workspace:*",
+    "@tadvingari/renderer": "workspace:*",
+    "@tadvingari/shared": "workspace:*",
+    "@tadvingari/storage": "workspace:*",
+    "@tadvingari/templates": "workspace:*",
+    "bullmq": "6.7.11",
+    "drizzle-orm": "0.45.4",
+    "ioredis": "6.1.1",
+    "pino": "10.4.0",
+    "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "pino-pretty": "13.2.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "@tadvingari/queue",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BullMQ queue names, typed job payloads, enqueue helpers and progress pub/sub",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tadvingari/shared": "workspace:*",
+    "bullmq": "6.7.11",
+    "ioredis": "6.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

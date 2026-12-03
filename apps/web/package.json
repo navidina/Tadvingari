@@ -1,0 +1,39 @@
+{
+  "name": "@tadvingari/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tadvingari web app (Next.js App Router, RTL Persian UI)",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start --port 3000",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@hyperframes/player": "0.10.10",
+    "@tadvingari/composer": "workspace:*",
+    "@tadvingari/shared": "workspace:*",
+    "@tadvingari/templates": "workspace:*",
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "sahel-font": "3.4.0",
+    "samim-font": "4.0.5",
+    "shabnam-font": "5.0.0",
+    "vazirmatn": "33.0.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "22.20.7",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "postcss": "8.5.34",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

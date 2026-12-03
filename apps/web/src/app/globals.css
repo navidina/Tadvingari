@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens. Brand palette is static; semantic tokens (surface/fg/border…) switch between
+ * light and dark. Theme: `data-theme="light|dark"` on <html>; without it, the OS preference wins.
+ * Use Tailwind utilities generated from @theme: bg-surface, text-fg-muted, border-border,
+ * bg-brand-600, text-accent-500, ring-ring, etc.
+ */
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme {
+  --font-sans: var(--font-vazirmatn), "Vazirmatn", Tahoma, system-ui, sans-serif;
+
+  /* Brand: deep violet (primary) */
+  --color-brand-50: #f3f1ff;
+  --color-brand-100: #e9e5ff;
+  --color-brand-200: #d5ceff;
+  --color-brand-300: #b6a7ff;
+  --color-brand-400: #9375ff;
+  --color-brand-500: #7444fb;
+  --color-brand-600: #6522f2;
+  --color-brand-700: #5617d6;
+  --color-brand-800: #4815af;
+  --color-brand-900: #3c148f;
+  --color-brand-950: #230a61;
+
+  /* Accent: saffron (زعفرانی) */
+  --color-accent-50: #fff9eb;
+  --color-accent-100: #feeec7;
+  --color-accent-200: #fddc8a;
+  --color-accent-300: #fcc34c;
+  --color-accent-400: #fbab23;
+  --color-accent-500: #f5890b;
+  --color-accent-600: #d96506;
+  --color-accent-700: #b44409;
+  --color-accent-800: #92350e;
+  --color-accent-900: #782c0f;
+
+  --radius-card: 1rem;
+  --radius-control: 0.75rem;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px rgb(35 10 97 / 0.06);
+}
+
+/* Semantic tokens → utilities (bg-surface, text-fg, …). */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-fg: var(--primary-fg);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+}
+
+:root {
+  --bg: #f7f6fb;
+  --surface: #ffffff;
+  --surface-muted: #f0eef7;
+  --fg: #17142a;
+  --fg-muted: #5d5873;
+  --border: #e3e0ee;
+  --ring: #7444fb;
+  --primary: #6522f2;
+  --primary-fg: #ffffff;
+  --success: #12a150;
+  --warning: #d97706;
+  --danger: #dc2626;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e0c18;
+    --surface: #171427;
+    --surface-muted: #211d35;
+    --fg: #f1effa;
+    --fg-muted: #a7a1c2;
+    --border: #2e2a45;
+    --ring: #9375ff;
+    --primary: #7444fb;
+    --primary-fg: #ffffff;
+    --success: #22c55e;
+    --warning: #f59e0b;
+    --danger: #f87171;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0e0c18;
+  --surface: #171427;
+  --surface-muted: #211d35;
+  --fg: #f1effa;
+  --fg-muted: #a7a1c2;
+  --border: #2e2a45;
+  --ring: #9375ff;
+  --primary: #7444fb;
+  --primary-fg: #ffffff;
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --danger: #f87171;
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-bg text-fg font-sans antialiased;
+    font-feature-settings: "ss01";
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ring;
+  }
+  /* Numbers, phone numbers and codes stay LTR inside RTL text. */
+  .ltr-nums,
+  input[type="tel"],
+  input[inputmode="numeric"] {
+    direction: ltr;
+    unicode-bidi: plaintext;
+  }
+}

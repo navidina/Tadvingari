@@ -1,0 +1,43 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# builds
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+coverage/
+playwright-report/
+test-results/
+
+# env / secrets
+.env
+.env.*
+!.env.example
+
+# local storage, render workdirs and media outputs
+storage-data/
+.data/
+.renders/
+tmp/
+*.mp4
+*.webm
+*.mov
+!**/fixtures/**/*.mp4
+
+# python service
+services/stt-whisper/.venv/
+__pycache__/
+*.pyc
+
+# misc
+.DS_Store
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.vscode/
+.idea/
+tools/*/out/
