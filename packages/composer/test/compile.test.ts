@@ -295,6 +295,59 @@ describe('compileProject — structure', () => {
     expect(p.indexHtml).toContain('سلام به همه دوستان | این یک آزمایش');
   });
 
+  it('passes captions.params to the caption style (filtered to its declared params) and keeps old docs working', () => {
+    const reg = new TemplateRegistry([
+      {
+        meta: {
+          id: 'caption.params',
+          kind: 'caption',
+          category: 'general',
+          nameFa: 'آزمایشی',
+          descriptionFa: '',
+          tags: [],
+          premium: false,
+          aspects: ['9:16'],
+          params: [
+            { key: 'textColor', labelFa: 'رنگ', type: 'color', default: '#FFFFFF' },
+            { key: 'maxWords', labelFa: 'کلمه', type: 'number', default: 4, min: 1, max: 8 },
+            { key: 'shadow', labelFa: 'سایه', type: 'boolean', default: true },
+            { key: 'mode', labelFa: 'حالت', type: 'select', default: 'a', options: [{ value: 'a', labelFa: 'الف' }, { value: 'b', labelFa: 'ب' }] },
+          ],
+          defaultDuration: 5,
+        },
+        render: (ctx) => ({
+          html: `<div class="${ctx.instanceId}-root" data-params="${encodeURIComponent(JSON.stringify(ctx.params))}"></div>`,
+          css: `.${ctx.instanceId}-root{position:absolute;left:0;top:0;width:100%;height:100%;}`,
+          script: '',
+          fonts: ['Vazirmatn'],
+        }),
+      },
+    ]);
+    const paramsOf = (html: string) => JSON.parse(decodeURIComponent(dom(html).querySelector('[data-params]')!.getAttribute('data-params')!)) as Record<string, unknown>;
+    const doc = fullDoc();
+    doc.tracks = [];
+    doc.captions!.styleId = 'caption.params';
+    // Old documents (no params) → the style's defaults.
+    const old = compileProjectForRender(doc, { ...renderOpts, templates: reg });
+    expect(paramsOf(old.indexHtml)).toEqual({ textColor: '#FFFFFF', maxWords: 4, shadow: true, mode: 'a' });
+    expect(old.warnings).toEqual([]);
+
+    doc.captions!.params = { textColor: '#FF0000', maxWords: 20, shadow: 'no', mode: 'b', bogus: 1 };
+    const p = compileProjectForRender(doc, { ...renderOpts, templates: reg });
+    expect(paramsOf(p.indexHtml)).toEqual({ textColor: '#FF0000', maxWords: 8, shadow: true, mode: 'b' });
+    expect(p.warnings).toEqual([
+      'captions: param "shadow" is not supported by caption style "caption.params"; ignored',
+      'captions: param "bogus" is not supported by caption style "caption.params"; ignored',
+    ]);
+
+    // Built-in caption style: a params override reaches its CSS.
+    const real = fullDoc();
+    real.captions!.styleId = 'caption.classic';
+    expect(compileProjectForRender(real, renderOpts).indexHtml).not.toContain('rgba(18, 52, 86');
+    real.captions!.params = { boxColor: '#12345680' };
+    expect(compileProjectForRender(real, renderOpts).indexHtml).toContain('rgba(18, 52, 86');
+  });
+
   it('requires a static resolver in render mode and a base URL in preview mode', () => {
     const base: CompileOptions = { quality: '720p', watermark: false, mode: 'render', resolveAsset: resolveTestAsset };
     expect(() => compileProject(fullDoc(), base)).toThrow(/compileProjectForRender/);

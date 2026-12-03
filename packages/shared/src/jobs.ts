@@ -188,6 +188,8 @@ export const videoGenJobInputSchema = z.object({
   aspect: aspectSchema.default('9:16'),
   durationSec: z.union([z.literal(5), z.literal(10)]).default(5),
   imageAssetId: id.optional(),
+  /** Project the clip is generated for (the job row is linked to it so the editor can resume the preview). */
+  projectId: id.optional(),
   /** Set by the confirm endpoint after the user approves the preview/estimate. */
   confirmed: z.boolean().default(false),
 });

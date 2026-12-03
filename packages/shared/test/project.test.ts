@@ -78,6 +78,18 @@ describe('projectDocSchema', () => {
     badCut.cuts = [{ start: 4, end: 4 }];
     expect(projectDocSchema.safeParse(badCut).success).toBe(false);
   });
+  it('accepts optional captions.params (old docs without it still parse) and validates it', () => {
+    const old = sampleDoc();
+    expect(projectDocSchema.parse(old).captions!.params).toBeUndefined();
+    const doc = sampleDoc();
+    doc.captions!.params = { textColor: '#FFEE00', maxWords: 3, uppercase: false };
+    expect(projectDocSchema.parse(doc).captions!.params).toEqual({ textColor: '#FFEE00', maxWords: 3, uppercase: false });
+    for (const params of [{ 'bad key': 'x' }, { nested: { a: 1 } }, { long: 'x'.repeat(501) }, { n: Number.POSITIVE_INFINITY }, Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`k${i}`, i]))]) {
+      const bad = sampleDoc();
+      (bad.captions as unknown as { params: unknown }).params = params;
+      expect(projectDocSchema.safeParse(bad).success).toBe(false);
+    }
+  });
   it('helpers', () => {
     const doc = sampleDoc();
     expect(computeContentDuration(doc)).toBe(13);

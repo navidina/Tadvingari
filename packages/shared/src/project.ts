@@ -17,6 +17,10 @@ export const PROJECT_LIMITS = {
   maxClipsPerTrack: 500,
   maxCaptionSegments: 5000,
   maxTextLength: 2000,
+  /** Caption style params (`captions.params`): max keys, key length and string value length. */
+  maxCaptionParams: 40,
+  maxCaptionParamKeyLength: 64,
+  maxCaptionParamValueLength: 500,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -67,7 +71,21 @@ export interface CaptionsConfig {
   fontScale: number;
   highlightColor?: string;
   enabled: boolean;
+  /**
+   * Overrides of the caption style's template params (colour, font, words per line…), keyed by
+   * the style's `meta.params[].key`. Optional: documents saved before it existed still parse.
+   * Keys the style does not declare are ignored by the composer.
+   */
+  params?: Record<string, MotionParamValue>;
 }
+
+/** `captions.params`: a bounded record of scalar template params. */
+export const captionParamsSchema: z.ZodType<Record<string, MotionParamValue>> = z
+  .record(
+    z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/, 'param keys are identifiers').max(PROJECT_LIMITS.maxCaptionParamKeyLength),
+    z.union([z.string().max(PROJECT_LIMITS.maxCaptionParamValueLength), z.number().finite(), z.boolean()]),
+  )
+  .refine((r) => Object.keys(r).length <= PROJECT_LIMITS.maxCaptionParams, { message: `at most ${PROJECT_LIMITS.maxCaptionParams} caption params` });
 
 export const captionsConfigSchema: z.ZodType<CaptionsConfig> = z.object({
   styleId: z.string().min(1),
@@ -76,6 +94,7 @@ export const captionsConfigSchema: z.ZodType<CaptionsConfig> = z.object({
   fontScale: z.number().min(0.25).max(4),
   highlightColor: z.string().optional(),
   enabled: z.boolean(),
+  params: captionParamsSchema.optional(),
 });
 
 // ---------------------------------------------------------------------------

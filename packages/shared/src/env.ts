@@ -30,6 +30,12 @@ export const envSchema = z.object({
   WEB_BASE_URL: z.string().default('http://localhost:3000'),
   CORS_ORIGINS: z.string().default('http://localhost:3000'),
   TRUST_PROXY: bool.default(false),
+  /**
+   * SSRF guard switch for server-side fetches of user-supplied URLs (product links and their
+   * images, render webhook callbacks). false (default, also in development) = private, loopback and
+   * link-local hosts are refused. Set true ONLY in automated tests that serve fixtures on 127.0.0.1.
+   */
+  ALLOW_PRIVATE_FETCH: bool.default(false),
 
   // Auth
   JWT_SECRET: z.string().min(32).default('dev-only-insecure-jwt-secret-change-me-0123456789'),

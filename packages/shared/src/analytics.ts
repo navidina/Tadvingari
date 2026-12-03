@@ -19,6 +19,8 @@ export const ANALYTICS_EVENTS = [
   'ai_job_failed',
   'export_started',
   'export_completed',
+  /** One exported video (render succeeded): the north-star "exported videos" event. */
+  'video_exported',
   'export_failed',
   'payment_started',
   'payment_succeeded',

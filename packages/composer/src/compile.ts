@@ -382,6 +382,47 @@ class ProjectBuilder {
     this.transitions(fx, p);
   }
 
+  /**
+   * `doc.captions.params` filtered to what the caption style declares: unknown keys, wrong value
+   * types, unknown select options and image params are dropped (with a warning), numbers are
+   * clamped to the param's range. Everything else falls back to the style's defaults.
+   */
+  private captionParams(def: TemplateDef, raw: Record<string, string | number | boolean> | undefined): Record<string, string | number | boolean> {
+    const out: Record<string, string | number | boolean> = {};
+    if (!raw) return out;
+    const defs = new Map(def.meta.params.map((p) => [p.key, p]));
+    for (const [key, value] of Object.entries(raw)) {
+      const pd = defs.get(key);
+      let accepted: string | number | boolean | undefined;
+      if (pd) {
+        switch (pd.type) {
+          case 'number':
+            if (typeof value === 'number' && Number.isFinite(value)) accepted = Math.min(pd.max ?? Infinity, Math.max(pd.min ?? -Infinity, value));
+            break;
+          case 'boolean':
+            if (typeof value === 'boolean') accepted = value;
+            break;
+          case 'select':
+            if (typeof value === 'string' && pd.options.some((o) => o.value === value)) accepted = value;
+            break;
+          case 'text':
+          case 'textarea':
+            if (typeof value === 'string') accepted = pd.maxLength ? value.slice(0, pd.maxLength) : value;
+            break;
+          case 'color':
+          case 'font':
+            if (typeof value === 'string') accepted = value;
+            break;
+          case 'image':
+            break;
+        }
+      }
+      if (accepted === undefined) this.warnings.push(`captions: param "${key}" is not supported by caption style "${def.meta.id}"; ignored`);
+      else out[key] = accepted;
+    }
+    return out;
+  }
+
   private emitCaptions(lane: number): boolean {
     const cap = this.doc.captions!;
     let def = this.templateFor(cap.styleId);
@@ -393,7 +434,7 @@ class ProjectBuilder {
       this.warnings.push('captions: no caption style available; captions skipped');
       return false;
     }
-    const ctx = this.templateContext(def, 'cap', 0, this.total, {});
+    const ctx = this.templateContext(def, 'cap', 0, this.total, this.captionParams(def, cap.params));
     ctx.captions = {
       segments: cap.segments,
       position: cap.position,

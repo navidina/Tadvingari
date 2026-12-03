@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   AppError,
@@ -18,6 +20,7 @@ import {
   textToVideoJobInputSchema,
   TOKEN_OPS,
   envList,
+  envSchema,
   subscribeBodySchema,
 } from '../src/index';
 
@@ -79,6 +82,16 @@ describe('env', () => {
     expect(env.API_PORT).toBe(4000);
     expect(env.ZARINPAL_SANDBOX).toBe(true);
     expect(env.S3_ENDPOINT).toBeUndefined();
+    // SSRF guard is on by default, including development.
+    expect(env.ALLOW_PRIVATE_FETCH).toBe(false);
+    expect(loadEnv({ NODE_ENV: 'development' }).ALLOW_PRIVATE_FETCH).toBe(false);
+    expect(loadEnv({ ALLOW_PRIVATE_FETCH: 'true' }).ALLOW_PRIVATE_FETCH).toBe(true);
+  });
+  it('.env.example lists every variable', () => {
+    const example = readFileSync(fileURLToPath(new URL('../../../.env.example', import.meta.url)), 'utf8');
+    const missing = Object.keys(envSchema.shape).filter((k) => !new RegExp(`^${k}=`, 'm').test(example));
+    expect(missing).toEqual([]);
+    expect(example).toMatch(/^ALLOW_PRIVATE_FETCH=false$/m);
   });
   it('coerces values and rejects invalid ones', () => {
     expect(loadEnv({ API_PORT: '5000', ZARINPAL_SANDBOX: 'false', S3_ENDPOINT: '' }).API_PORT).toBe(5000);
